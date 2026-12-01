@@ -59,6 +59,13 @@ def _write_json(path, obj):
         fd, tmp = tempfile.mkstemp(dir=str(path.parent),
                                    prefix=path.name + ".", suffix=".tmp")
         try:
+            # mkstemp makes the file 0600; in Docker that is root-only, and a
+            # host-side backup running as another user cannot read it. Give
+            # it the ordinary mode before it takes the real file's place.
+            try:
+                os.chmod(tmp, 0o644)
+            except OSError:
+                pass
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)
             # Windows: os.replace fails while ANYTHING holds the target open —

@@ -152,6 +152,10 @@ def _write_json(path: Path, obj) -> None:
     text = json.dumps(obj, indent=2, ensure_ascii=False)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
+        try:
+            os.chmod(tmp, 0o644)       # mkstemp's 0600 would hide the file from a host-side backup
+        except OSError:
+            pass
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         delay = 0.05

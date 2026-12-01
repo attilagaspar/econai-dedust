@@ -799,3 +799,12 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   failed; removed models lose their has-model tag). Projects no longer on
   the instance are flagged "no project here". The models table's 🗑 now
   feeds the same selection. 3 tests.
+- Dec 1 — **Atomic JSON writers leave 0644 files.** `tempfile.mkstemp`
+  creates the temp file 0600; inside the Docker container that is root-only,
+  so every config and annotation JSON Dedust had written was unreadable to
+  the host user running the nightly azcopy backup — 57,948 files (1.1 GB,
+  all the hand corrections) had never reached the blob while the images had
+  (found while checking the Népszava projects' backup before freeing the
+  VM's disk). `server._write_json` and `rerender._write_json` now chmod the
+  temp file to 0644 before the rename. Existing files on the VM need a one-off
+  chmod (or the backup must run as root). 2 tests.
