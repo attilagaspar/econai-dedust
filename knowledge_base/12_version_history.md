@@ -808,3 +808,8 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   VM's disk). `server._write_json` and `rerender._write_json` now chmod the
   temp file to 0644 before the rename. Existing files on the VM need a one-off
   chmod (or the backup must run as root). 2 tests.
+- Dec 1 — **Record browser: page links open a new tab.** Clicking "p279 · #3"
+  on a record used to navigate the current editor tab, which closed the
+  browser (reopening meant batch → browser → find the record again). The
+  link now opens the fragment in a new editor tab through the existing
+  `?folder=&stem=&idx=` deep link; the browser stays where it was.

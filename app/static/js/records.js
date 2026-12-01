@@ -324,7 +324,7 @@ function _recFragStrip(f, gid) {
   return `<div style="margin:0 0 6px;border-left:4px solid ${edge};padding-left:8px;">` +
     `<div style="display:flex;gap:8px;align-items:center;margin:2px 0;">` +
       `<span class="rs-clk" style="color:#93c5fd;cursor:pointer;white-space:nowrap;" onclick="_recJump('${_escHtml(f.stem)}',${f.idx})" ` +
-        `title="Open this fragment in the editor">${_escHtml(pg(f.stem))} · #${f.idx}</span>` +
+        `title="Open this fragment in the editor (new tab)">${_escHtml(pg(f.stem))} · #${f.idx}</span>` +
       (f.continuation ? '<span style="color:#f0c040;">⛓ continuation</span>' : '<span style="color:#8a94a6;">record head</span>') +
       `<span style="flex:1;color:#667;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_escHtml(f.text || '')}</span>` +
       (_recSweepTools() ? `<button class="nav-btn" style="${contStyle}" onclick="_recToggleFrag('${_escHtml(f.stem)}',${f.idx},${f.continuation ? 'true' : 'false'})" ` +
@@ -342,7 +342,7 @@ function _recFragRow(f, gid) {
   const contStyle = f.continuation ? 'background:#3a2a10;border-color:#f0c040;color:#f0c040;' : '';
   return `<tr>` +
     `<td class="rs-clk" style="white-space:nowrap;color:#93c5fd;" onclick="_recJump('${_escHtml(f.stem)}',${f.idx})" ` +
-      `title="Open this fragment in the editor">${_escHtml(pg(f.stem))} · #${f.idx}</td>` +
+      `title="Open this fragment in the editor (new tab)">${_escHtml(pg(f.stem))} · #${f.idx}</td>` +
     `<td class="rs-img"><img src="${src}" loading="lazy" onclick="_recShowCrop(this.src)" title="Click to enlarge" ` +
       `style="max-height:150px;max-width:400px;object-fit:contain;display:block;cursor:zoom-in;"></td>` +
     `<td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${_escHtml(f.text || '')}">${_escHtml(f.text || '')}</td>` +
@@ -415,9 +415,13 @@ function _recRenderBody() {
   body.innerHTML = html;
 }
 
-async function _recJump(stem, idx) {
-  _recMinimize();
-  await _searchJump({stem, idx});
+// A page link in the browser opens the fragment in a NEW editor tab (the
+// editor reads ?folder=&stem=&idx= on load), so the browser stays open here
+// and the next record is one click away rather than a batch dialog away.
+function _recJump(stem, idx) {
+  const u = new URL(location.href);
+  u.searchParams.set('folder', folder); u.searchParams.set('stem', stem); u.searchParams.set('idx', String(idx));
+  window.open(u.toString(), '_blank');
 }
 
 async function _recSyncEditor(stem) {
