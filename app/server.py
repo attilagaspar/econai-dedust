@@ -10705,7 +10705,8 @@ class ResolveRecordsBatch(BaseModel):
     pattern:        Optional[str] = None     # regex on the head fragment's stem
     accept_floor:   float = 85.0             # the GOOD tier (record_resolve.decide); sure = +10, weak = -15
     margin:         float = 5.0              # best must lead the runner-up by this (ranked score) to be unambiguous
-    mint_unmatched: bool = False             # bootstrap: records with no acceptable candidate become new entities
+    mint_unmatched: bool = False             # bootstrap: records with no plausible candidate become new entities;
+                                             # a record whose candidate was held back (unsure) stays open
     mint_changes:   bool = False             # ledger: mint change / deletion events too (a first volume: the firms
                                              # were registered before it); otherwise such events stay open
     overwrite:      bool = False             # re-decide records already marked by auto (human marks are never touched)
@@ -10721,8 +10722,9 @@ _RESOLVE_JOBS_LOCK = threading.Lock()
 def api_resolve_records_batch(name: str, body: ResolveRecordsBatch):
     """Resolve many records: best candidate at or above `accept_floor` and
     unambiguous (leads by `margin`) → same (source auto); otherwise → new
-    when `mint_unmatched` (the bootstrap of a first source), else left for
-    the browser. Human decisions are never overwritten; auto ones only with
+    when `mint_unmatched` (the bootstrap of a first source) and no candidate
+    could plausibly be the same entity, else left for the browser (a record
+    whose candidate was held back as unsure is never minted). Human decisions are never overwritten; auto ones only with
     `overwrite`. Dry run reports the decisions without writing. A write run
     holds the authority in memory (an authority session) and writes it at
     the end; `background` runs it as a server job with live progress
@@ -10856,18 +10858,22 @@ def _resolve_records_run(name: str, body: ResolveRecordsBatch, job: dict | None 
             # position: a new entry by definition, no candidate search needed
             # (four fifths of a volume's rows; the search is the batch's cost)
             c = {"candidates": [], "identity": ident0, "kind": kind, "key_hits": 0}
-            cands, best, verdict, reason = [], None, "open", "first entry at its registry position"
+            cands, best, verdict, reason, held = [], None, "open", "first entry at its registry position", False
         else:
             c = _record_candidates(name, rec, by_stem, fname, 3, crops=False)
             cands = c["candidates"]
             best = cands[0] if cands else None
-            verdict, reason = _rr.decide(cands, body.accept_floor, body.margin)
+            verdict, reason, held = _rr.decide3(cands, body.accept_floor, body.margin)
         ev = (c.get("identity") or {}).get("event_type")
         rn = (c.get("identity") or {}).get("registry_no")
         has_new_key = (c.get("kind") == "ledger" and isinstance(rn, dict) and rn.get("folio") is not None
                        and not c.get("key_hits"))
         if verdict == "same":
             decision, ent = "same", best["id"]
+        elif body.mint_unmatched and held and not has_new_key:
+            # a candidate that may be the same entity was held back: a question
+            # for a human, never a new entity (minting it would make a duplicate)
+            decision, ent, reason = "unresolved", None, f"{reason}; possible match, not minted"
         elif body.mint_unmatched and (c.get("kind") != "ledger" or ev in (None, "registered") or body.mint_changes):
             decision, ent = "new", None
         elif body.mint_unmatched and has_new_key:

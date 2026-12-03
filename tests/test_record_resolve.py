@@ -361,6 +361,37 @@ def test_decision_tiers():
     # a clear name is not clouded by a boosted runner-up (Székesfehérvár: 100 vs 84 on the name)
     assert rr.decide([c(100, False, False, ranked=107), {"id": "F2", "score": 84, "ranked": 103}])[0] == "open"  # both facts contradict
     assert rr.decide([c(100, True, None, ranked=112), {"id": "F2", "score": 84, "ranked": 109}])[0] == "same"
+    # held back = open, but the best candidate may still be the same entity
+    assert rr.decide3([]) == ("open", "no candidate", False)
+    assert rr.decide3([c(60, True, True)])[2] is False               # too different: a new entity
+    assert rr.decide3([c(100, False, False)])[2] is True             # sure name, facts contradict
+    assert rr.decide3([c(88, False, True)])[2] is True               # good name, seat contradicts
+    assert rr.decide3([c(78, True, None)])[2] is True                # weak name, not corroborated
+    assert rr.decide3([c(90, True, True, ranked=112), {"id": "F2", "score": 89, "ranked": 110}])[2] is True   # ambiguous
+    assert rr.decide3([c(88, True, True)]) == ("same", "good name, no fact contradicts", False)
+    assert rr.decide3([dict(c(100, True, True), court_agree=False)])[2] is False   # another court: another entry
+
+
+def test_mint_unmatched_leaves_a_held_back_candidate_open(client, project, auth_dir):
+    """Mint unmatched makes new entities of records with no plausible
+    candidate only. A record whose candidate was held back (here: the same
+    name, but seat and founding year both contradict) stays unresolved, in the dry run and in
+    the real run alike, and nothing is minted for it."""
+    ann = PROJECTS_ROOT / project / "annotations"
+    _page(ann, "p2", [_sh("firm", 100, 100, 900, 300, group_id=4,
+                          structured=_structured(name_hu="Galántai népbank", seat="Pozsony", founded=1880))])
+    body = {"mint_unmatched": True, "accept_floor": 85, "record_ids": [2, 4]}
+    dry = client.post(f"/api/project/{project}/resolve-records", json={**body, "dry_run": True}).json()
+    assert dry["counts"] == {"same": 0, "new": 1, "unresolved": 1, "kept": 0}
+    real = client.post(f"/api/project/{project}/resolve-records", json=body).json()
+    assert real["counts"] == dry["counts"]
+    by = {i["id"]: i for i in real["items"]}
+    assert by[2]["decision"] == "new"                                   # nothing like it: minted
+    assert by[4]["decision"] == "unresolved" and by[4]["entity"] is None
+    assert by[4]["best"]["id"] == "F000002" and "possible match, not minted" in by[4]["reason"]
+    assert len(_auth(auth_dir)["entities"]) == 4                        # one mint, not two
+    p2 = json.loads((ann / "p2.json").read_text(encoding="utf-8"))
+    assert "authority" not in p2["shapes"][0]                           # still open in the browser
 
 
 def test_a_merged_group_is_one_candidate_with_the_slices_of_both(client, project, auth_dir):

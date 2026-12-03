@@ -813,3 +813,14 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   browser (reopening meant batch → browser → find the record again). The
   link now opens the fragment in a new editor tab through the existing
   `?folder=&stem=&idx=` deep link; the browser stays where it was.
+- Dec 2 — **Resolve records: mint unmatched no longer mints unsure records.**
+  With *mint unmatched* on, every record that was not a confident match
+  became a new entity, including those whose best candidate was held back
+  (good name but a fact contradicts, weak name not corroborated, runner-up
+  too close). In a later volume of a source family these are often the same
+  entity, so the run made duplicates. `record_resolve.decide3` now also
+  says whether an open record's candidate was held back; the batch leaves
+  such records `unresolved` (reason "…; possible match, not minted") for the
+  record browser and mints only records with no plausible candidate. A
+  ledger row at a new registry position is still minted. 1 test + tier
+  assertions.

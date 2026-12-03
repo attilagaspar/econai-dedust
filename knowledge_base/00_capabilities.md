@@ -362,7 +362,9 @@ only ever written by a person.
   sits on the record's head fragment as `authority` with `outcome` and
   `source` human|auto. Batch op **🏛 Records: resolve to entities**
   (`POST …/resolve-records`): unambiguous matches at/above a floor → same
-  (auto); **mint unmatched** bootstraps a first source; human decisions
+  (auto); **mint unmatched** makes new entities of the records with no
+  plausible candidate and leaves open those whose candidate was held back
+  as unsure (never a duplicate by default); human decisions
   never overwritten; dry run. Record browser: 🏛 chip per record, resolve
   panel with candidates' crops and same / successor / new / clear buttons,
   a **search box** (`…/records/candidates?gid=&q=`: a name, alias, seat or

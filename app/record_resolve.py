@@ -385,47 +385,59 @@ GOOD_NAME   = 85.0   # accept when no known fact contradicts
 WEAK_NAME   = 70.0   # accept only when seat AND year agree (corroboration)
 
 
-def decide(cands: list, floor: float = GOOD_NAME, margin: float = 5.0) -> tuple:
-    """(decision, reason) for the ranked candidates of one record:
+def decide3(cands: list, floor: float = GOOD_NAME, margin: float = 5.0) -> tuple:
+    """(decision, reason, held_back) for the ranked candidates of one record:
     decision 'same' (cands[0]) or 'open'. `floor` is the GOOD tier; the
     SURE and WEAK tiers sit at fixed distances above / below it. A match
     the tiers would accept is still held back when the runner-up is close
     both on the name and after the boosts (a boosted wrong candidate must
-    not cloud a clear name)."""
+    not cloud a clear name).
+
+    `held_back` is True for an open record whose best candidate may still
+    be the same entity: the name is at least in the WEAK tier but a fact
+    contradicts or is missing, or the runner-up is too close. Such a record
+    is a question for a human, not a new entity. It is False when there is
+    no candidate, the name is too different, or the court / registry
+    position says it is another entry."""
     if not cands:
-        return "open", "no candidate"
+        return "open", "no candidate", False
     best = cands[0]
     sc = best.get("score", 0.0)
     sa, ya = best.get("seat_agree"), best.get("year_agree")
     if best.get("court_agree") is False:        # another court = another registry entry (13 §6b)
-        return "open", "court differs"
+        return "open", "court differs", False
     if best.get("folio_agree") is False:        # it holds another folio at this court: another entry
-        return "open", "registry position differs"
+        return "open", "registry position differs", False
     if best.get("keyed"):                       # the registry position IS the identity: a rename keeps it
-        return "same", "registry key"
+        return "same", "registry key", False
     if best.get("pointed"):                     # an explicit pointer to the entry above
-        return "same", "cites the entry above"
+        return "same", "cites the entry above", False
     sure, weak = floor + (SURE_NAME - GOOD_NAME), floor - (GOOD_NAME - WEAK_NAME)
     if sc >= sure:
         if sa is False and ya is False:
-            return "open", "sure name but seat and year both contradict"
+            return "open", "sure name but seat and year both contradict", True
         verdict, reason = "same", "sure name"
     elif sc >= floor:
         if sa is False or ya is False:
-            return "open", "good name but a fact contradicts"
+            return "open", "good name but a fact contradicts", True
         verdict, reason = "same", "good name, no fact contradicts"
     elif sc >= weak:
         if not (sa and ya):
-            return "open", "weak name, not corroborated"
+            return "open", "weak name, not corroborated", True
         verdict, reason = "same", "weak name corroborated by seat and year"
     else:
-        return "open", "name too different"
+        return "open", "name too different", False
     if len(cands) > 1:
         gap_raw = sc - cands[1].get("score", 0.0)
         gap_ranked = best.get("ranked", sc) - cands[1].get("ranked", cands[1].get("score", 0.0))
         if gap_raw < margin and gap_ranked < margin:
-            return "open", f"ambiguous: runner-up within {margin}"
-    return verdict, reason
+            return "open", f"ambiguous: runner-up within {margin}", True
+    return verdict, reason, False
+
+
+def decide(cands: list, floor: float = GOOD_NAME, margin: float = 5.0) -> tuple:
+    """(decision, reason): `decide3` without the held-back flag."""
+    return decide3(cands, floor, margin)[:2]
 
 
 def aliases_from(ident: dict, source: str) -> list:
