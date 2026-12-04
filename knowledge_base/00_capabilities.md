@@ -364,7 +364,11 @@ only ever written by a person.
   (`POST …/resolve-records`): unambiguous matches at/above a floor → same
   (auto); **mint unmatched** makes new entities of the records with no
   plausible candidate and leaves open those whose candidate was held back
-  as unsure (never a duplicate by default); human decisions
+  as unsure (never a duplicate by default); **↩ Undo automatic resolution**
+  (`POST …/resolve-records/undo`, dry run by default) takes a project's
+  automatic run back out of the pages and the authority file (marks,
+  slices, added aliases, minted entities; the earlier state is zipped into
+  `intermediate/`; removed ids are not reused); human decisions
   never overwritten; dry run. Record browser: 🏛 chip per record, resolve
   panel with candidates' crops and same / successor / new / clear buttons,
   a **search box** (`…/records/candidates?gid=&q=`: a name, alias, seat or

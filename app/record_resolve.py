@@ -506,6 +506,84 @@ def mark(entity: dict | None, outcome: str, source: str, score, file: str, gid, 
     return m
 
 
+def undo_auto(data: dict, project: str, auto: list, human: list = ()) -> dict:
+    """Take back a project's automatic resolutions in an authority, in place.
+
+    `auto` and `human` are the project's record marks as they sit on the
+    head fragments: {stem, idx, id, outcome, group_id}. For every automatic
+    mark the slice it wrote (this source, same page and record number) is
+    removed from its entity; an entity left without a slice of this source
+    loses the aliases this source added; an entity the run minted and that
+    holds no other slice is removed. Nothing a person did is touched: human
+    marks and their slices stay, and an entity the run minted that has
+    since been linked to another one (merged, succession) is left whole,
+    with its marks. Ids of removed entities are never given out again
+    (`id_scheme.last`). Running it twice changes nothing the second time.
+
+    Returns {"counts", "undone": marks to drop from the pages, "kept_linked"}."""
+    ents = data.get("entities") or []
+    by_id = {e.get("id"): e for e in ents if e.get("id")}
+    linked = set()
+    for ed in data.get("edges") or []:
+        linked.update(x for x in (ed.get("from"), ed.get("to")) if x)
+
+    def key(m):
+        return (m.get("id"), m.get("stem"), m.get("group_id"))
+
+    def slice_key(eid, sl):
+        prov = sl.get("provenance") or {}
+        return (eid, prov.get("stem"), prov.get("group_id"))
+    minted = {m.get("id") for m in auto if m.get("outcome") in ("new", "successor")}
+    frozen = minted & linked                       # a person has built on these: leave them whole
+    kept = [m for m in auto if m.get("id") in frozen]
+    undone = [m for m in auto if m.get("id") not in frozen]
+    c = {"marks": len(undone), "slices": 0, "aliases": 0, "entities": 0, "human_marks": len(human),
+         "kept_linked": len(kept), "entities_kept_in_use": 0, "slices_missing": 0, "orphan_slices": 0}
+    human_keys = {key(m) for m in human}
+    touched = []
+    for m in undone:
+        e = by_id.get(m.get("id"))
+        if e is None:                              # already gone (an earlier, interrupted undo)
+            continue
+        slices = e.get("slices") or []
+        rest = [sl for sl in slices
+                if not (sl.get("source") == project and slice_key(e["id"], sl) == key(m)
+                        and key(m) not in human_keys)]
+        if len(rest) == len(slices):
+            c["slices_missing"] += 1
+        else:
+            c["slices"] += len(slices) - len(rest)
+            e["slices"] = rest
+        if e["id"] not in touched:
+            touched.append(e["id"])
+    remove = set()
+    for eid in touched:
+        e = by_id[eid]
+        if not any(sl.get("source") == project for sl in e.get("slices") or []):
+            al = e.get("aliases") or []
+            rest = [a for a in al if not (isinstance(a, dict) and a.get("source") == project)]
+            if len(rest) != len(al):
+                c["aliases"] += len(al) - len(rest)
+                e["aliases"] = rest
+        if eid in minted:
+            if e.get("slices"):
+                c["entities_kept_in_use"] += 1     # another source resolved to it meanwhile
+            else:
+                remove.add(eid)
+    if remove:
+        scheme = data.get("id_scheme")
+        prefix = (scheme or {}).get("prefix")
+        if isinstance(scheme, dict) and prefix:
+            nums = [int(i[len(prefix):]) for i in by_id if str(i).startswith(prefix) and str(i)[len(prefix):].isdigit()]
+            scheme["last"] = max([int(scheme.get("last") or 0)] + nums)
+        ents[:] = [e for e in ents if e.get("id") not in remove]
+        c["entities"] = len(remove)
+    known = human_keys | {key(m) for m in kept}
+    c["orphan_slices"] = sum(1 for e in ents for sl in e.get("slices") or []
+                             if sl.get("source") == project and slice_key(e.get("id"), sl) not in known)
+    return {"counts": c, "undone": undone, "kept_linked": kept}
+
+
 def summary(authority) -> dict | None:
     if not isinstance(authority, dict) or not authority.get("id"):
         return None

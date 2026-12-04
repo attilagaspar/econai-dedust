@@ -824,3 +824,15 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   record browser and mints only records with no plausible candidate. A
   ledger row at a new registry position is still minted. 1 test + tier
   assertions.
+- Dec 4 — **Resolve records: undo of a project's automatic resolution.** A resolve
+  run could not be taken back: *clear* drops one mark and leaves the entity
+  and the slice in the authority file, and no backup held the authority
+  files. `POST …/resolve-records/undo` (`record_resolve.undo_auto`; batch
+  panel button **↩ Undo automatic resolution…**) removes the project's auto
+  marks, the slices they wrote, the aliases the project added and the
+  entities the run minted. Human marks stay; an entity the run minted that
+  has since been linked, or that another source resolved to, stays. Dry run
+  by default (counts only); a real run first saves the authority file and
+  the touched pages to `intermediate/resolve_undo_<time>.zip`. Ids of removed
+  entities are not reused (`id_scheme.last`). 2 tests. Operations, same day:
+  the VM's nightly backup now also copies `authorities/`.

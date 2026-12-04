@@ -394,6 +394,80 @@ def test_mint_unmatched_leaves_a_held_back_candidate_open(client, project, auth_
     assert "authority" not in p2["shapes"][0]                           # still open in the browser
 
 
+def test_undo_takes_back_the_automatic_run_and_keeps_human_decisions(client, project, auth_dir):
+    """The undo removes what the automatic run wrote (marks, slices, the
+    aliases it added, the entities it minted) and nothing else: the
+    authority's entities and edges are again what they were before the
+    run, the human decision stays, and a removed id is not given out again."""
+    ann = PROJECTS_ROOT / project / "annotations"
+    client.post(f"/api/project/{project}/records/resolve",
+                json={"gid": 3, "outcome": "successor", "entity_id": "F000003", "edge_type": "rename"})
+    before = _auth(auth_dir)                                            # human work done, no automatic run yet
+    d = client.post(f"/api/project/{project}/resolve-records", json={"accept_floor": 95, "mint_unmatched": True}).json()
+    assert d["counts"] == {"same": 1, "new": 1, "unresolved": 0, "kept": 1}
+    after = _auth(auth_dir)
+    n_alias = (sum(1 for e in after["entities"] for a in e["aliases"] if a.get("source") == project)
+               - sum(1 for e in before["entities"] for a in e["aliases"] if a.get("source") == project))
+    assert n_alias >= 1 and len(after["entities"]) == 5
+    want = {"marks": 2, "slices": 2, "aliases": n_alias, "entities": 1, "human_marks": 1,
+            "kept_linked": 0, "entities_kept_in_use": 0, "slices_missing": 0, "orphan_slices": 0}
+    dry = client.post(f"/api/project/{project}/resolve-records/undo", json={}).json()       # dry run is the default
+    assert dry["dry_run"] is True and dry["counts"] == want and dry["pages"] == 1
+    assert _auth(auth_dir) == after and "authority" in _head(project, 0)                    # nothing written
+    assert not list((PROJECTS_ROOT / project / "intermediate").glob("resolve_undo_*.zip"))
+    r = client.post(f"/api/project/{project}/resolve-records/undo", json={"dry_run": False})
+    assert r.status_code == 200, r.text
+    real = r.json()
+    assert real["counts"] == want
+    now = _auth(auth_dir)
+    assert now["entities"] == before["entities"] and now["edges"] == before["edges"]
+    assert now["counts"]["entities"] == 4 and now["id_scheme"]["last"] == 5
+    assert "authority" not in _head(project, 0) and "authority" not in _head(project, 1)
+    assert _head(project, 2)["authority"]["source"] == "human"                              # the person's decision stays
+    import zipfile
+    with zipfile.ZipFile(PROJECTS_ROOT / project / real["snapshot"]) as z:                  # the earlier state is kept
+        assert sorted(z.namelist()) == ["annotations/p1.json", f"authorities/{AUTH}"]
+        assert json.loads(z.read(f"authorities/{AUTH}"))["entities"] == after["entities"]
+        assert "authority" in json.loads(z.read("annotations/p1.json"))["shapes"][0]
+    # a second undo finds nothing; the run can be made again and mints a fresh id
+    again = client.post(f"/api/project/{project}/resolve-records/undo", json={"dry_run": False}).json()
+    assert again["counts"]["marks"] == 0 and again["counts"]["entities"] == 0 and "snapshot" not in again
+    d2 = client.post(f"/api/project/{project}/resolve-records", json={"accept_floor": 95, "mint_unmatched": True}).json()
+    assert d2["counts"] == d["counts"]
+    assert json.loads((ann / "p1.json").read_text(encoding="utf-8"))["shapes"][1]["authority"]["id"] == "F000006"
+
+
+def test_undo_leaves_what_a_person_or_another_source_built_on():
+    def sl(project, stem, gid):
+        return {"as_of": 1887, "source": project, "provenance": {"project": project, "stem": stem, "group_id": gid}}
+    data = {"id_scheme": {"prefix": "F", "width": 6}, "edges": [{"from": "F000003", "to": "F000001", "type": "duplicate_of"}],
+            "entities": [
+                {"id": "F000001", "name": "old", "aliases": [{"name": "o", "source": "y1"}, {"name": "o2", "source": "y2"}],
+                 "slices": [sl("y1", "a", 1), sl("y2", "p1", 1), sl("y2", "p9", 4)]},      # p9/4: no mark points at it
+                {"id": "F000002", "name": "minted, then matched by a later source", "aliases": [{"name": "m", "source": "y2"}],
+                 "slices": [sl("y2", "p1", 2), sl("y3", "q", 7)]},
+                {"id": "F000003", "name": "minted, then merged by a person", "aliases": [], "slices": [sl("y2", "p1", 3)]},
+                {"id": "F000004", "name": "minted, untouched", "aliases": [{"name": "u", "source": "y2"}], "slices": [sl("y2", "p2", 1)]},
+            ]}
+    auto = [{"stem": "p1", "idx": 0, "id": "F000001", "outcome": "same", "group_id": 1},
+            {"stem": "p1", "idx": 1, "id": "F000002", "outcome": "new", "group_id": 2},
+            {"stem": "p1", "idx": 2, "id": "F000003", "outcome": "new", "group_id": 3},
+            {"stem": "p2", "idx": 0, "id": "F000004", "outcome": "new", "group_id": 1}]
+    res = rr.undo_auto(data, "y2", auto, [])
+    assert res["counts"] == {"marks": 3, "slices": 3, "aliases": 2, "entities": 1, "human_marks": 0, "kept_linked": 1,
+                             "entities_kept_in_use": 1, "slices_missing": 0, "orphan_slices": 1}
+    assert [m["id"] for m in res["kept_linked"]] == ["F000003"] and len(res["undone"]) == 3
+    by = {e["id"]: e for e in data["entities"]}
+    assert sorted(by) == ["F000001", "F000002", "F000003"] and data["id_scheme"]["last"] == 4
+    assert [s["source"] for s in by["F000001"]["slices"]] == ["y1", "y2"]      # the unmarked y2 slice stays, so its aliases stay
+    assert len(by["F000001"]["aliases"]) == 2
+    assert [s["source"] for s in by["F000002"]["slices"]] == ["y3"] and by["F000002"]["aliases"] == []
+    assert len(by["F000003"]["slices"]) == 1                                    # merged by a person: left whole
+    # nothing changes on a second pass
+    res2 = rr.undo_auto(data, "y2", [m for m in auto if m["id"] == "F000003"], [])
+    assert res2["counts"]["slices"] == 0 and res2["counts"]["entities"] == 0 and res2["counts"]["kept_linked"] == 1
+
+
 def test_a_merged_group_is_one_candidate_with_the_slices_of_both(client, project, auth_dir):
     """duplicate_of (13 §5.3): the survivor is offered once with the merged
     entity's slices, names and facts folded in; and a slice from this

@@ -7815,12 +7815,23 @@ def _auth_next_id(data: dict) -> str:
     if not prefix:
         raise HTTPException(status_code=400, detail=(
             "This authority declares no id_scheme {prefix, width}; minting needs one."))
+    return f"{prefix}{_auth_id_hi(data, prefix) + 1:0{width}d}"
+
+
+def _auth_id_hi(data: dict, prefix: str) -> int:
+    """The largest numeric id suffix ever given out: those in use, and
+    `id_scheme.last`, which remembers removed entities (an id is never
+    given to a second entity)."""
     hi = 0
+    try:
+        hi = int((data.get("id_scheme") or {}).get("last") or 0)
+    except (TypeError, ValueError):
+        pass
     for e in data.get("entities") or []:
         i = str(e.get("id") or "")
         if i.startswith(prefix) and i[len(prefix):].isdigit():
             hi = max(hi, int(i[len(prefix):]))
-    return f"{prefix}{hi + 1:0{width}d}"
+    return hi
 
 
 def _auth_clean_alias(a) -> Optional[dict]:
@@ -10780,6 +10791,88 @@ def api_resolve_records_stop(name: str):
     return {"ok": True}
 
 
+class UndoResolveRecords(BaseModel):
+    dry_run: bool = True
+
+
+def _record_marks(ann: Path, fname: str) -> tuple:
+    """(auto, human): the record marks on a project's head fragments that
+    point into `fname`, as {stem, idx, id, outcome, group_id}."""
+    auto, human = [], []
+    for jf in sorted(ann.glob("*.json")):
+        try:
+            shapes = json.loads(jf.read_text(encoding="utf-8")).get("shapes") or []
+        except (OSError, ValueError):
+            continue
+        for idx, sh in enumerate(shapes):
+            a = sh.get("authority") if isinstance(sh, dict) else None
+            if not (isinstance(a, dict) and a.get("id") and a.get("file") == fname and isinstance(a.get("record"), dict)):
+                continue
+            m = {"stem": jf.stem, "idx": idx, "id": a["id"], "outcome": a.get("outcome"),
+                 "group_id": a["record"].get("group_id")}
+            (auto if a.get("source") == "auto" else human).append(m)
+    return auto, human
+
+
+@app.post("/api/project/{name}/resolve-records/undo")
+def api_resolve_records_undo(name: str, body: UndoResolveRecords):
+    """Take back the project's AUTOMATIC resolutions (`record_resolve.undo_auto`):
+    the auto marks leave the head fragments; in the authority file the slices
+    those marks wrote, the aliases this source added and the entities the
+    run minted are removed. Human decisions stay, and so does an entity the
+    run minted that someone has since linked to another. The dry run (the
+    default) only counts. A real run first saves the authority file and the
+    pages it will change to `intermediate/resolve_undo_<time>.zip`."""
+    from app import record_resolve as _rr
+    cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
+    with _RESOLVE_JOBS_LOCK:
+        j = _RESOLVE_JOBS.get(name)
+        if j and j["state"] == "running":
+            raise HTTPException(status_code=409, detail="A resolve job is running for this project; wait for it or stop it")
+    if fname in _AUTH_SESSIONS:
+        raise HTTPException(status_code=409, detail=f"A batch is running on {fname}; wait for it to finish")
+    path = AUTHORITIES_DIR / fname
+    auto, human = _record_marks(ann, fname)
+    plan = _rr.undo_auto(json.loads(path.read_text(encoding="utf-8")), name, auto, human)
+    by_stem: dict = {}
+    for m in plan["undone"]:
+        by_stem.setdefault(m["stem"], []).append(m)
+    out = {"authority_file": fname, "dry_run": body.dry_run, "counts": plan["counts"], "pages": len(by_stem),
+           "kept_linked": [{"id": m["id"], "stem": m["stem"], "group_id": m["group_id"]} for m in plan["kept_linked"]][:200]}
+    if body.dry_run or not plan["undone"]:
+        return out
+    import zipfile
+    snap = project_dir(name) / "intermediate"
+    snap.mkdir(exist_ok=True)
+    snap = snap / f"resolve_undo_{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.zip"
+    with zipfile.ZipFile(snap, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(path, f"authorities/{fname}")
+        for stem in by_stem:
+            z.write(ann / f"{stem}.json", f"annotations/{stem}.json")
+    # the authority first: if the pages are not all reached, a second run
+    # still finds the marks and finishes the job
+    res = _auth_file_update(fname, lambda data: _rr.undo_auto(data, name, auto, human))
+    _AUTH_CACHE.pop(fname, None); _AUTH_META_CACHE.pop(fname, None)
+    dropped = 0
+    for stem, marks in by_stem.items():
+        jf = ann / f"{stem}.json"
+        with _SHAPE_MERGE_LOCK:
+            data = json.loads(jf.read_text(encoding="utf-8"))
+            shapes = data.get("shapes") or []
+            n = 0
+            for m in marks:
+                a = shapes[m["idx"]].get("authority") if 0 <= m["idx"] < len(shapes) else None
+                if isinstance(a, dict) and a.get("source") == "auto" and a.get("id") == m["id"] and a.get("file") == fname:
+                    shapes[m["idx"]].pop("authority", None)
+                    n += 1
+            if n:
+                _write_json(jf, data)
+                dropped += n
+    out["counts"] = dict(res["counts"], marks=dropped)
+    out["snapshot"] = f"intermediate/{snap.name}"
+    return out
+
+
 def _resolve_records(name: str, body: ResolveRecordsBatch, job: dict | None = None) -> dict:
     """A write run holds the authority in memory and writes it once at the
     end (and every ~60 s); a dry run touches nothing."""
@@ -10953,11 +11046,7 @@ def _bulk_mint(name: str, ann: Path, fname: str, source_year, pending: list, by_
         prefix, width = scheme.get("prefix"), int(scheme.get("width") or 6)
         if not prefix:
             raise HTTPException(status_code=400, detail="This authority declares no id_scheme {prefix, width}; minting needs one.")
-        hi = 0
-        for e in data.get("entities") or []:
-            i = str(e.get("id") or "")
-            if i.startswith(prefix) and i[len(prefix):].isdigit():
-                hi = max(hi, int(i[len(prefix):]))
+        hi = _auth_id_hi(data, prefix)
         ents = data.setdefault("entities", [])
         for _g, _h, _i, ent in docs:
             hi += 1

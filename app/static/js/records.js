@@ -926,6 +926,57 @@ async function runResolveRecords(sorted, {dryRun = false} = {}) {
   }
 }
 
+// Undo of the project's automatic resolutions: a dry run counts what would
+// go, an inline bar asks, the real run reports what went.
+async function _recUndoAutoResolve() {
+  if (!_recNeedProject()) return;
+  if (!_recCtx.record_authority) { showToast('This project has no record authority set'); return; }
+  const prog = document.getElementById('batch-progress');
+  const url = `${API}/api/project/${encodeURIComponent(_recCtx.project)}/resolve-records/undo`;
+  const post = async (dry) => {
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({dry_run: dry})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+    return d;
+  };
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const fmt = (c) => `${n(c.marks, 'automatic mark', 'automatic marks')} on the records · ` +
+    `${n(c.entities, 'entity', 'entities')} this project created · ${n(c.slices, 'slice', 'slices')} · ${n(c.aliases, 'alias', 'aliases')}`;
+  const notes = (c) => [
+    c.human_marks ? `${n(c.human_marks, 'decision made by a person stays', 'decisions made by a person stay')}` : '',
+    c.kept_linked ? `${n(c.kept_linked, 'record stays', 'records stay')} as decided: the entity created for it has since been linked to another` : '',
+    c.entities_kept_in_use ? `${n(c.entities_kept_in_use, 'created entity stays', 'created entities stay')}: another source resolved to it` : '',
+    c.slices_missing ? `${n(c.slices_missing, 'mark has', 'marks have')} no slice in the authority (only the mark goes)` : '',
+    c.orphan_slices ? `${n(c.orphan_slices, 'slice', 'slices')} of this project with no mark stay untouched` : '',
+  ].filter(Boolean);
+  try {
+    if (prog) prog.textContent = 'Counting…';
+    const plan = await post(true);
+    const c = plan.counts, extra = notes(c);
+    if (!c.marks) {
+      const msg = 'Nothing to undo: this project has no automatic decisions' + (extra.length ? ' (' + extra.join('; ') + ')' : '');
+      if (prog) prog.textContent = msg;
+      showToast(msg, 6000);
+      return;
+    }
+    if (prog) prog.textContent = `Undo would remove: ${fmt(c)}`;
+    const ok = await _batchConfirmInline(`Undo the automatic resolution of this project in ${plan.authority_file}?\n\n` +
+      `Removes ${fmt(c)}.` + (extra.length ? '\n' + extra.map(x => '· ' + x).join('\n') : '') +
+      `\n\nThe authority file and the ${plan.pages} page(s) are saved to the project's intermediate folder first.`, '↩ Undo');
+    if (!ok) { if (prog) prog.textContent = 'Undo cancelled: nothing was changed'; return; }
+    if (prog) prog.textContent = 'Undoing…';
+    const d = await post(false);
+    const done = `✓ removed ${fmt(d.counts)}` + (d.snapshot ? ` · earlier state in ${d.snapshot}` : '');
+    if (prog) prog.textContent = done;
+    showToast(done, 10000);
+    if (pageData) { await reloadPageData(); drawOverlay(); updatePanel(); }
+    if (document.getElementById('rec-browser-modal')) await openRecordBrowser();
+  } catch (e) {
+    if (prog) prog.textContent = 'Error: ' + (e?.message || e);
+    showToast('Undo error: ' + (e?.message || e), 7000);
+  }
+}
+
 // ── record-level structured extraction (13 §1b) ─────────────────────────────
 
 let _recStructCache = {};
