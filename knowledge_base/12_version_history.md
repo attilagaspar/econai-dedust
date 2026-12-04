@@ -836,3 +836,14 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   the touched pages to `intermediate/resolve_undo_<time>.zip`. Ids of removed
   entities are not reused (`id_scheme.last`). 2 tests. Operations, same day:
   the VM's nightly backup now also copies `authorities/`.
+- Dec 4 — **Personal sign-in and the people list (Phase B step 1).** Until
+  now whoever held the one shared token could do everything and no request
+  had a name. Behind Cloudflare Access the guard now verifies the proxy's
+  signed token (signature, team, application, expiry) and the request has a
+  caller: a person by e-mail, the shared key (the old token: scripts,
+  emergencies) or local (`app/identity.py`, `GET /api/me`). Each instance
+  keeps a people list (seen at first visit or added by an admin: name,
+  admin, blocked), edited in a People window of the dashboard; a blocked
+  person is refused even with a valid token. Nothing changes until
+  `DEDUST_ACCESS_TEAM` and `DEDUST_ACCESS_AUD` are set. The agreed plan for
+  the further steps (activity log, roles, page warning) is in 08. 11 tests.

@@ -734,7 +734,15 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   confirmations + run history) travels along. **Rule: a project the RA
   edits in the cloud is never push-projected over — single source of
   truth per project.**
-- Phase B (identity stamping, advisory page locks) is planned, not built.
+- **Personal sign-in (Phase B step 1)**: behind an identity-aware proxy
+  (Cloudflare Access) the guard verifies the proxy's signed token and every
+  request has a caller (`app/identity.py`; `GET /api/me`); the shared token
+  stays as the shared key for scripts and emergencies. **People list** per
+  instance (first visit or added by an admin; name, admin, blocked) with a
+  People window in the dashboard for admins. Off until `DEDUST_ACCESS_TEAM`
+  and `DEDUST_ACCESS_AUD` are set.
+- Phase B steps 2–4 (activity log and names in the data, roles, the page
+  warning) are planned, not built: [08](08_remote_and_collaboration.md).
 
 ## 14. CLI (`econai.py`)
 
@@ -753,7 +761,9 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   pages + write-back) and the record-chaining sweep + browser (H5, one
   parent label) exist; the clip-to-regions post filter and the records
   export (H6) do not.
-- **Phase B multi-user** (verified_by, page locks).
+- **Phase B multi-user**, steps 2–4: activity log and names in the data,
+  roles (view / edit / manage per project, admin per instance), the
+  "open by X" page warning. Step 1 (sign-in, people list) is built.
 - **Cross-source entity linkage** (plan, 2026-11-10) — records resolve to a
   shared authority at annotation time (same / new / successor), succession
   edges, sequence prior, entity view, entity × source-year export; first

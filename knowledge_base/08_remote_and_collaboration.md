@@ -1,5 +1,8 @@
 # Remote access & multi-user collaboration — plan
 
+**STATUS (2026-12-04): Phase B (multi-user) — plan agreed, step 1 (sign-in and
+the people list) built app-side; see the Phase B section. Phase C is live on Azure.**
+
 **STATUS (2026-07-08): Phase A + A′ app-side work is IMPLEMENTED** (token guard
 middleware + `/api/login` + login page, `_resolve_folder` caging via the
 `_REMOTE_REQ` contextvar, `POST /api/review/accept` as the single review-decision
@@ -72,20 +75,104 @@ HTTP, dynamic IP, port scanners). Instead:
   online-only; offline batch (download N items, sync later) is a possible v2.
 - No native app / app store needed.
 
-## Phase B — multi-user on the same server (~2–3 sessions)
+## Phase B — multi-user on the same server
 
-- **Identity**: read the Cloudflare Access user header (or a minimal login) →
-  stamp `verified_by` on Human saves and review accepts (this is also what
-  the P4 audit wants for provenance/double-entry).
-- **Advisory page locks**: opening a page in edit takes a soft lock
-  (`flags.lock = {user, ts}`, TTL ~5 min, heartbeat); others see "open by X —
-  read-only". Collaboration partitions by page, which is how table
-  digitization actually parallelizes. NOT building real-time same-cell
-  co-editing (CRDT — out of proportion for a 2–5 person team).
-- `assignee` flag becomes enforceable (warn when opening someone else's page);
-  dashboard shows per-person progress from the status scan.
-- Keep uvicorn workers=1 (the in-process asyncio page locks assume one
-  process; fine for ≤10 users). If that ever limits, move locks to file locks.
+**STATUS (2026-12-04): plan agreed with Attila; step 1 BUILT app-side
+(`app/identity.py`, guard, `/api/me`, `/api/people`, dashboard People
+window, `tests/test_identity.py`). Inert until `DEDUST_ACCESS_TEAM` and
+`DEDUST_ACCESS_AUD` are set; the Cloudflare Access setup in front of the
+tunnel is the user's step. Steps 2–4 not built.**
+
+Wanted: colleagues and RAs get personal access, the instance knows who may
+do what, and it records who did what and when (who started the GPU server).
+About ten people at first, with Gmail or university Microsoft accounts.
+Nobody works on local copies any more; a local server stays as it is, with
+one caller, "local". A second instance (for bought, proprietary data) will
+use the same sign-in and keep its own people list.
+
+**Design rule: identity is shared, authorization is local.** A sign-in
+service in front of the instance says who the person is; each instance
+keeps its own list of what that person may do. People and roles are
+instance data (files on the data volume), never code, and nothing is framed
+around one project.
+
+Decisions (Attila, 2026-12-04):
+- **Sign-in: Cloudflare Access** in front of the tunnel (free plan, up to 50
+  users; he accepts the signup that asks for a card). First method: the
+  one-time code by e-mail, which needs no setup and works for any address;
+  a Google button can be added later.
+- **Roles: three per project plus one for the instance.** *view*; *edit* =
+  work on one page or one record at a time (boxes, text, page status,
+  review queue, a record decision by hand, notes, a model call on one cell
+  or page); *manage* = whole-project operations, settings and anything that
+  costs money (labels, schemas, declarations, adding and deleting pages,
+  batch runs, resolve run and its undo, training and inference, starting
+  the GPU server, assigning pages); *admin* (instance) = people, GPU server
+  profiles, deleting a project, clearing storage.
+- A manager of a project may merge entities and undo a resolve run. (An
+  authority file belongs to no single project: a merge is open to whoever
+  manages at least one project that uses the file. Exports need only
+  *view*. Both are defaults put to him, not yet confirmed.)
+- A project a person cannot open is listed but closed; by default every
+  signed-in person has *view* on every project.
+- The activity log is read by admins only.
+- Names go into the data files (verified by, decided by).
+- Two people on one page: the second is warned, not blocked.
+
+### Step 1 — sign-in and the people list (BUILT 2026-12-04, app side)
+
+- `app/identity.py`: Access attaches a signed token to every request it
+  lets through (`Cf-Access-Jwt-Assertion` header, `CF_Authorization`
+  cookie). The guard verifies it (RS256 with the team's public key named in
+  the token header, issuer = the team domain, audience = the application's
+  AUD tag, expiry required; key set cached, fetched again on an unknown key
+  id) and the request then has a caller, `identity.current()`:
+  `{id: e-mail, name, admin, via: access}`. An e-mail header alone is never
+  trusted.
+- The shared `ECONAI_TOKEN` keeps working as the **shared key**
+  (`via: token`, admin): scripts on the host and emergency access. A local
+  request, or any request on an instance with nothing configured, is
+  `local`. A person's token wins over the shared token sent along with it.
+- **People list** (`DEDUST_PEOPLE_PATH`, `/data/people.json` in Docker): a
+  person is listed at their first visit or when an admin adds them; name,
+  admin, blocked, first / last seen. Access decides who gets in at all;
+  `blocked` here refuses a person even with a valid token. The first admin
+  is named in `DEDUST_ADMINS` and cannot be changed from the UI; nobody can
+  block themself or drop their own admin right.
+- `GET /api/me`; `GET /api/people`, `PUT` / `DELETE /api/people/{email}`
+  (admins). Dashboard: the caller's name in the header, a People window for
+  admins, Sign out (`/cdn-cgi/access/logout`).
+- Settings: `DEDUST_ACCESS_TEAM` (team name or domain), `DEDUST_ACCESS_AUD`
+  (one or more AUD tags), `DEDUST_ADMINS`. Both hostnames of an instance
+  must sit behind Access, or the uncovered one is a way around it.
+- Still to do on the VM when it goes live: the people file is on the Docker
+  volume, which the nightly backup does not copy.
+
+### Step 2 — activity log, names in the data (not built)
+
+One hook in the guard writes a line per changing request: time, caller,
+project, operation, outcome; GPU start and stop included (`vm_events`
+already records them, without a name). A dashboard page for admins. The
+caller is stamped where it matters: `verified_by` on a page's status
+change (also what the P4 audit wants), `by` on a record decision. This is a
+log of operations, not a history of every edit.
+
+### Step 3 — roles enforced (not built)
+
+The check sits in the guard. Every route is put in a class (view / edit /
+manage / admin); a route with no class is refused to non-admins, and a test
+fails when a route is added without one. The project comes from the path
+(`/api/project/{name}/…`) or from the `folder` parameter. Roles per person
+per project live in the people file, with an instance default (*view*).
+The UI hides what a person may not use; the server refuses either way.
+
+### Step 4 — page warning (not built)
+
+Opening a page for editing takes a soft lock (`flags.lock = {user, ts}`,
+TTL of a few minutes, heartbeat); others see "open by X" and can still
+save. The `assignee` flag gets a warning when someone else's page is
+opened. No real-time co-editing. Keep uvicorn workers=1 (the in-process
+page locks assume one process; fine for this many users).
 
 ## Phase C — move off the home PC (optional, ~1–2 sessions)
 

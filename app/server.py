@@ -139,9 +139,17 @@ app.add_middleware(
 #     set by /static/login.html, or ?token=),
 #   * remote requests may only touch folders under <repo>/projects/ (the
 #     `folder` param otherwise accepts arbitrary filesystem paths).
+#
+# Identity (Phase B step 1, app/identity.py). When a sign-in proxy is
+# configured (DEDUST_ACCESS_TEAM + DEDUST_ACCESS_AUD), a remote request that
+# carries the proxy's signed token is let in as THAT PERSON (the e-mail in
+# the token, after signature / issuer / audience / expiry checks). The
+# shared token keeps working, as the "shared key" (scripts on the host,
+# emergency access). Every request has a caller: `identity.current()`.
 # ---------------------------------------------------------------------------
 import contextvars
 import secrets as _secrets
+from app import identity as _identity
 
 _REMOTE_REQ = contextvars.ContextVar("econai_remote_request", default=False)
 PROJECTS_ROOT = (Path(__file__).parent.parent / "projects").resolve()
@@ -162,7 +170,8 @@ def _req_token(request) -> str:
 @app.middleware("http")
 async def _remote_guard(request, call_next):
     token = os.environ.get("ECONAI_TOKEN")
-    if not token:
+    signin = _identity.enabled()
+    if not token and not signin:
         return await call_next(request)          # guard disabled — legacy behavior
     host = request.client.host if request.client else ""
     if host in ("127.0.0.1", "::1"):
@@ -170,13 +179,27 @@ async def _remote_guard(request, call_next):
     path = request.url.path
     if path in _AUTH_EXEMPT:
         return await call_next(request)
-    if _secrets.compare_digest(_req_token(request), token):
+    from fastapi.responses import JSONResponse, RedirectResponse
+    user = None
+    if signin:                                   # a person, vouched for by the sign-in proxy
+        def _who(tok_):                           # may fetch the proxy's keys and write the people list
+            claims = _identity.verify(tok_)
+            return _identity.user_from_claims(claims) if claims else None
+        user = await asyncio.to_thread(_who, request.headers.get("cf-access-jwt-assertion")
+                                       or request.cookies.get("CF_Authorization") or "")
+        if user and user.get("blocked"):
+            return JSONResponse({"detail": "Your access to this Dedust instance has been closed. "
+                                           "Ask the person who runs it."}, status_code=403)
+    if user is None and token and _secrets.compare_digest(_req_token(request), token):
+        user = _identity.SHARED_KEY
+    if user is not None:
         tok = _REMOTE_REQ.set(True)              # authorized remote → caged folders
+        utok = _identity.set_current(user)
         try:
             return await call_next(request)
         finally:
+            _identity.reset_current(utok)
             _REMOTE_REQ.reset(tok)
-    from fastapi.responses import JSONResponse, RedirectResponse
     wants_html = "text/html" in request.headers.get("accept", "")
     if request.method == "GET" and wants_html:
         return RedirectResponse("/static/login.html")
@@ -201,6 +224,70 @@ def api_login(body: LoginBody):
     resp.set_cookie("econai_token", real, max_age=60 * 60 * 24 * 30,
                     httponly=True, samesite="lax")
     return resp
+
+
+# ── who am I, and the people list (admins) ──────────────────────────────────
+
+def _require_admin() -> dict:
+    u = _identity.current()
+    if not u.get("admin"):
+        raise HTTPException(status_code=403, detail="Only an admin of this instance can do this")
+    return u
+
+
+@app.get("/api/me")
+def api_me():
+    """The caller: a signed-in person (e-mail), the shared key, or local.
+    `signin` says whether this instance has a sign-in proxy configured."""
+    u = _identity.current()
+    out = {"id": u["id"], "name": u.get("name") or u["id"], "admin": bool(u.get("admin")),
+           "via": u.get("via"), "signin": _identity.enabled()}
+    if u.get("via") == "access":
+        out["logout"] = "/cdn-cgi/access/logout"
+    return out
+
+
+class PersonBody(BaseModel):
+    name:    Optional[str] = None
+    admin:   Optional[bool] = None
+    blocked: Optional[bool] = None
+
+
+@app.get("/api/people")
+def api_people():
+    """Everyone this instance knows: added by an admin, or seen signing in."""
+    _require_admin()
+    return {"people": _identity.list_people(), "signin": _identity.enabled()}
+
+
+@app.put("/api/people/{email}")
+def api_people_set(email: str, body: PersonBody):
+    """Add a person, or change their name, admin right or blocked state. An
+    admin cannot block themself or give up their own admin right (so the
+    instance is never left without one by a slip)."""
+    me = _require_admin()
+    email = email.strip().lower()
+    if email == me["id"] and (body.blocked or body.admin is False):
+        raise HTTPException(status_code=400, detail="You cannot block yourself or remove your own admin right")
+    if email in _identity.env_admins() and (body.admin is False or body.blocked):
+        raise HTTPException(status_code=400, detail="This admin is set in the server's configuration (DEDUST_ADMINS) "
+                                                    "and can only be changed there")
+    try:
+        return {"ok": True, "person": _identity.set_person(email, body.name, body.admin, body.blocked, by=me["id"])}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/people/{email}")
+def api_people_remove(email: str):
+    """Forget a person. This does not keep them out: if the sign-in proxy
+    still admits them they are listed again at their next visit (block them
+    here, or remove them at the proxy)."""
+    me = _require_admin()
+    email = email.strip().lower()
+    if email == me["id"]:
+        raise HTTPException(status_code=400, detail="You cannot remove yourself")
+    return {"ok": _identity.remove_person(email)}
 
 
 # ---------------------------------------------------------------------------

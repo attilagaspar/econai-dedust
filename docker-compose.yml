@@ -20,6 +20,15 @@ services:
       - "8000:8000"
     environment:
       ECONAI_TOKEN: ${ECONAI_TOKEN:?set ECONAI_TOKEN — remote auth token}
+      # Personal sign-in through an identity-aware proxy in front of the
+      # tunnel (Cloudflare Access): the team name and the application's
+      # audience tag(s). Unset = off, everyone comes in with the token above.
+      # DEDUST_ADMINS: e-mail addresses that are always admin (the first
+      # admin must be named here). The people list lives on the volume.
+      DEDUST_ACCESS_TEAM: ${DEDUST_ACCESS_TEAM:-}
+      DEDUST_ACCESS_AUD: ${DEDUST_ACCESS_AUD:-}
+      DEDUST_ADMINS: ${DEDUST_ADMINS:-}
+      DEDUST_PEOPLE_PATH: /data/people.json
       # LLM keys — pass through whichever the host has set.
       # EU pair (azure: models, live) + US pair (azure_us: models, batch).
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

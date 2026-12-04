@@ -101,6 +101,14 @@ header span { color: #888; font-size: 0.85rem; }
 .mdl-hist .on { color: #8fd19e; } .mdl-hist .off { color: #999; } .mdl-hist .req { color: #fde68a; } .mdl-hist .bad { color: #f88; }
 #hdr-cloud { display: none; color: #8ab4f8; font-size: 1.1rem; cursor: pointer; margin-left: -6px; }
 #hdr-cloud.on { display: inline; }
+#hdr-user { display: none; margin-left: auto; color: #aab; cursor: pointer; font-size: 0.8rem; white-space: nowrap; }
+#hdr-user.on { display: inline; }
+#hdr-user:hover { color: #fff; }
+.people-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+.people-table th { text-align: left; color: #888; font-weight: 500; padding: 4px 6px; border-bottom: 1px solid #0f3460; }
+.people-table td { padding: 4px 6px; border-bottom: 1px solid #12284d; vertical-align: middle; }
+.people-table input[type=text] { width: 100%; background: #0d1b35; border: 1px solid #1c3566; color: #ddd; border-radius: 3px; padding: 2px 5px; font-size: 0.8rem; }
+.people-table tr.blocked td { color: #777; }
 .auth-group { padding: 8px 12px 6px; border-bottom: 1px solid #1a3a6e; }
 .auth-group .auth-head { display: flex; align-items: center; gap: 8px; }
 .auth-group .auth-name { font-weight: 700; color: #e0e0e0; }
@@ -294,6 +302,7 @@ header span { color: #888; font-size: 0.85rem; }
   <h1>Dedust</h1>
   <span id="hdr-cloud" onclick="setSidebarView('models')" title="A GPU server is alive">☁</span>
   <span>Historical document digitization pipeline</span>
+  <span id="hdr-user" onclick="openPeopleModal()"></span>
 </header>
 
 <div class="layout">
@@ -392,6 +401,18 @@ header span { color: #888; font-size: 0.85rem; }
     <div id="trash-body" style="max-height:420px;overflow-y:auto;font-size:0.82rem;">Loading…</div>
     <div class="modal-footer">
       <button class="btn btn-secondary" onclick="closeTrashModal()">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Who is signed in, and the people list (admins) -->
+<div class="modal-bg" id="people-modal" onclick="if (event.target === this) closePeopleModal()">
+  <div class="modal" style="width:760px;">
+    <h3>👤 <span id="pp-me"></span></h3>
+    <div id="pp-body"></div>
+    <div class="modal-footer">
+      <a id="pp-logout" class="btn btn-secondary" style="display:none;text-decoration:none;" href="#">Sign out</a>
+      <button class="btn btn-secondary" onclick="closePeopleModal()">Close</button>
     </div>
   </div>
 </div>
@@ -822,6 +843,7 @@ function errMsg(data) {
 // ============================================================
 loadProjects();
 initInbox();
+initMe();
 
 // Persist the training solver fields so they don't silently reset to their
 // defaults (e.g. iterations back to 2000) when the project view is re-rendered.
@@ -960,6 +982,79 @@ function _applySidebarView() {
   if (tb) tb.style.display = isProj ? '' : 'none';
 }
 let _inboxEnabled = false;
+// ── Who is signed in; the people list (admins of the instance) ──
+let _me = null, _ppArmed = null;
+async function initMe() {
+  try { _me = await (await fetch('/api/me')).json(); } catch (e) { _me = null; }
+  const el = document.getElementById('hdr-user');
+  // an instance without sign-in has one caller, "local": nothing to show
+  if (!el || !_me || (!_me.signin && _me.via === 'local')) return;
+  el.textContent = '👤 ' + (_me.via === 'token' ? 'shared key' : (_me.name || _me.id));
+  el.title = (_me.via === 'access' ? `Signed in as ${_me.id}` : _me.via === 'token' ? 'In with the shared key (no personal sign-in)' : 'On the server itself')
+    + (_me.admin ? ' — admin: click for the people list' : '');
+  el.classList.add('on');
+}
+function closePeopleModal() { document.getElementById('people-modal').classList.remove('open'); }
+async function openPeopleModal() {
+  if (!_me) return;
+  document.getElementById('people-modal').classList.add('open');
+  document.getElementById('pp-me').textContent = _me.via === 'access' ? `${_me.name || _me.id}${_me.name && _me.name !== _me.id ? ' · ' + _me.id : ''}`
+    : _me.via === 'token' ? 'shared key' : 'local';
+  const lo = document.getElementById('pp-logout');
+  lo.style.display = _me.logout ? '' : 'none';
+  if (_me.logout) lo.href = _me.logout;
+  _ppArmed = null;
+  await _ppRender();
+}
+async function _ppRender(msg) {
+  const body = document.getElementById('pp-body');
+  if (!_me.admin) {
+    body.innerHTML = '<p style="font-size:0.85rem;color:#999;">You are signed in. The people list is for admins of this instance.</p>';
+    return;
+  }
+  let d;
+  try { d = await _notesApi('GET', '/api/people'); }
+  catch (e) { body.innerHTML = `<p style="color:#f87171;font-size:0.85rem;">${escHtml(e.message)}</p>`; return; }
+  const rows = (d.people || []).map(p => {
+    const em = escHtml(p.email), self = p.email === _me.id, fixed = p.admin_fixed;
+    return `<tr class="${p.blocked ? 'blocked' : ''}">
+      <td>${em}${self ? ' <span style="color:#667;">(you)</span>' : ''}</td>
+      <td><input type="text" value="${escHtml(p.name || '')}" placeholder="name" onchange="_ppSet('${em}', {name: this.value})"></td>
+      <td style="text-align:center;" title="${fixed ? 'Set in the server\'s configuration: can only be changed there' : self ? 'You cannot remove your own admin right' : 'May manage people, and everything else on this instance'}">
+        <input type="checkbox" ${p.admin ? 'checked' : ''} ${fixed || self ? 'disabled' : ''} onchange="_ppSet('${em}', {admin: this.checked})"></td>
+      <td style="text-align:center;" title="${self || fixed ? 'Cannot be blocked here' : 'A blocked person is refused by this instance even if the sign-in page lets them through'}">
+        <input type="checkbox" ${p.blocked ? 'checked' : ''} ${fixed || self ? 'disabled' : ''} onchange="_ppSet('${em}', {blocked: this.checked})"></td>
+      <td style="color:#889;white-space:nowrap;">${p.last_seen ? _fmtWhen(p.last_seen) : '<span style="color:#556;">never</span>'}</td>
+      <td style="text-align:right;white-space:nowrap;">${self || fixed ? '' :
+        (_ppArmed === p.email
+          ? `<button class="btn btn-secondary" style="padding:2px 8px;background:#7f1d1d;" onclick="_ppRemove('${em}')">Remove — sure?</button>`
+          : `<button class="btn btn-secondary" style="padding:2px 8px;" onclick="_ppArmed='${em}'; _ppRender()" title="Forget this person. It does not keep them out: block them, or remove them on the sign-in side.">Remove</button>`)}</td>
+    </tr>`;
+  }).join('');
+  body.innerHTML =
+    (d.signin ? '' : '<p style="font-size:0.8rem;color:#f0c040;margin:0 0 10px;">Personal sign-in is not set up on this instance yet: everyone comes in with the shared key, so nobody appears here by name.</p>') +
+    `<p style="font-size:0.8rem;color:#888;margin:0 0 10px;">Who gets in at all is decided on the sign-in side. This list is what they are here: a person appears at their first visit, or when you add them.</p>
+     <table class="people-table"><tr><th>E-mail</th><th>Name</th><th style="text-align:center;">Admin</th><th style="text-align:center;">Blocked</th><th>Last seen</th><th></th></tr>${rows || '<tr><td colspan="6" style="color:#667;">Nobody yet.</td></tr>'}</table>
+     <div style="display:flex;gap:8px;margin-top:12px;align-items:center;">
+       <input id="pp-new" type="text" placeholder="e-mail address" style="flex:1;background:#0d1b35;border:1px solid #1c3566;color:#ddd;border-radius:4px;padding:5px 8px;font-size:0.8rem;" onkeydown="if (event.key === 'Enter') _ppAdd()">
+       <button class="btn btn-secondary" onclick="_ppAdd()">+ Add</button>
+     </div>
+     <div id="pp-msg" style="font-size:0.8rem;margin-top:8px;color:${msg && msg.err ? '#f87171' : '#86efac'};">${msg ? escHtml(msg.text) : ''}</div>`;
+}
+async function _ppSet(email, patch) {
+  try { await _notesApi('PUT', '/api/people/' + encodeURIComponent(email), patch); _ppArmed = null; await _ppRender({text: 'Saved.'}); }
+  catch (e) { await _ppRender({text: e.message, err: true}); }
+}
+async function _ppAdd() {
+  const v = (document.getElementById('pp-new').value || '').trim();
+  if (!v) return;
+  try { await _notesApi('PUT', '/api/people/' + encodeURIComponent(v), {}); await _ppRender({text: `${v} added.`}); }
+  catch (e) { await _ppRender({text: e.message, err: true}); }
+}
+async function _ppRemove(email) {
+  try { await _notesApi('DELETE', '/api/people/' + encodeURIComponent(email)); _ppArmed = null; await _ppRender({text: `${email} removed from the list.`}); }
+  catch (e) { await _ppRender({text: e.message, err: true}); }
+}
 // ── Notes: topics (sidebar) and a board of timestamped post-its (detail) ──
 let _notesTopics = null, _notesTopic = localStorage.getItem('notesTopic') || null;
 async function _notesApi(method, path, body) {

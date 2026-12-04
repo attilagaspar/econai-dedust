@@ -50,6 +50,7 @@ server.err
 server.out
 app/ocr_settings.json
 app/gpu_servers.json
+app/people.json
 app/models_seen.json
 .llm_cache.sqlite
 

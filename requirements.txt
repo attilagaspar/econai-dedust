@@ -26,6 +26,10 @@ pymupdf~=1.27        # imported as fitz
 # ── SSH / SFTP for GPU server operations ─────────────────────────────────────
 paramiko~=4.0
 
+# ── Sign-in proxy tokens (app/identity.py: verify the signed token of the
+#    identity-aware proxy in front of a hosted instance) ───────────────────
+PyJWT[crypto]~=2.8
+
 # ── Spreadsheet export ───────────────────────────────────────────────────────
 openpyxl~=3.1
 
