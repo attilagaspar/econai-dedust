@@ -90,8 +90,9 @@ token, and the old one is closed only when he says so. Step 1 and 1b went
 live on the Azure instance 2026-12-05. Step 2 BUILT 2026-12-05
 (`app/activity.py`, `app/access_policy.py`, `tests/test_activity.py`) and
 step 3 BUILT 2026-12-05 (roles: `app/identity.py`, the guard,
-`app/static/js/roles.js`, `tests/test_roles.py`); neither is deployed yet.
-Step 4 not built.**
+`app/static/js/roles.js`, `tests/test_roles.py`) and step 4 BUILT
+2026-12-05 (page warning: `api_page_presence`, `static/js/presence.js`,
+`tests/test_presence.py`); steps 2–4 are not deployed yet.**
 
 Wanted: colleagues and RAs get personal access, the instance knows who may
 do what, and it records who did what and when (who started the GPU server).
@@ -273,13 +274,31 @@ A log of operations, not a history of every edit.
 - **Not covered:** scoring a model on its held-out projects reads those
   projects' pages with only `manage` on the model's own project.
 
-### Step 4 — page warning (not built)
+### Step 4 — page warning (BUILT 2026-12-05)
 
-Opening a page for editing takes a soft lock (`flags.lock = {user, ts}`,
-TTL of a few minutes, heartbeat); others see "open by X" and can still
-save. The `assignee` flag gets a warning when someone else's page is
-opened. No real-time co-editing. Keep uvicorn workers=1 (the in-process
-page locks assume one process; fine for this many users).
+A warning, never a block. The editor tells the server which page a window
+has open (`GET /api/page/presence?folder&stem&tab`, a heartbeat every
+25 s while the window is visible, `leave=1` when it closes); the answer
+lists who else has the page open, and the editor shows "⚠ Also open: X"
+in its top bar. An entry that is quiet for 75 s is dropped.
+
+- Kept **in memory** (`_PRESENCE` in `app/server.py`), not as
+  `flags.lock` in the page file as first planned: a heartbeat would
+  otherwise rewrite the page file every few seconds (backup churn, races
+  with real edits). A restart forgets the table until the next heartbeats.
+  This relies on one process serving everybody: keep uvicorn workers=1
+  (the per-page write queue assumes the same).
+- A window is on one page: moving on takes it off the previous one. A
+  caller who may only view is told who is there but is not listed
+  themself. The same person in a second window counts ("you, in another
+  window"); so do two windows on the shared key or on a local instance,
+  where people cannot be told apart.
+- **Assignee.** A page whose `flags.assignee` names somebody else shows
+  "📌 Assigned to X" (compared with the caller's e-mail and name; not
+  shown to the local caller). Nothing in the app sets an assignee yet
+  beyond the flags endpoint (which needs `manage` for it).
+- Only the page editor does this; the data-check and review pages do not.
+- No real-time co-editing.
 
 ## Phase C — move off the home PC (optional, ~1–2 sessions)
 

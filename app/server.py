@@ -488,6 +488,61 @@ def api_people_sync():
 
 
 # ---------------------------------------------------------------------------
+# Who has a page open (knowledge_base/08, Phase B step 4): a warning for the
+# editor, never a block. Kept in memory — nothing is written into the page
+# file, and a restart forgets it until the next heartbeats (seconds).
+# One process serves everybody (uvicorn workers=1), so one table is enough.
+# ---------------------------------------------------------------------------
+_PRESENCE: dict = {}              # (folder key, stem) -> {(caller id, tab): {name, via, since, at}}
+_PRESENCE_TAB: dict = {}          # (caller id, tab) -> (folder key, stem): a window is on one page
+_PRESENCE_LOCK = threading.Lock()
+PRESENCE_TTL = 75                 # seconds without a heartbeat (the editor sends one every 25 s)
+
+
+def _presence_drop(me: tuple) -> Optional[dict]:
+    key = _PRESENCE_TAB.pop(me, None)
+    here = _PRESENCE.get(key) if key else None
+    if not here:
+        return None
+    old = here.pop(me, None)
+    if not here:
+        _PRESENCE.pop(key, None)
+    return dict(old, key=key) if old else None
+
+
+@app.get("/api/page/presence")
+def api_page_presence(folder: str = Query(...), stem: str = Query(...), tab: str = Query(...),
+                      leave: bool = Query(False)):
+    """The editor's heartbeat for an open page. Notes that this caller's
+    window `tab` has the page open (a caller who may only view is not
+    noted: they cannot overwrite anything), and answers who else has it
+    open: `others` = [{id, name, via, same_person, since}]. `leave` takes
+    the window off the page."""
+    d = _resolve_folder(folder)
+    u = _identity.current()
+    key, me, now = (str(d).lower(), stem.lower()), (u["id"], tab[:40]), time.time()
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+    with _PRESENCE_LOCK:
+        if len(_PRESENCE_TAB) > 2000:                         # windows that closed without saying so
+            for k in [k for k, pk in _PRESENCE_TAB.items()
+                      if now - ((_PRESENCE.get(pk) or {}).get(k) or {}).get("at", 0) > PRESENCE_TTL]:
+                _presence_drop(k)
+        old = _presence_drop(me)
+        if not leave and _identity.may(u, _project_of(d), "edit"):
+            since = old["since"] if old and old["key"] == key and now - old["at"] <= PRESENCE_TTL else now
+            _PRESENCE.setdefault(key, {})[me] = {"name": u.get("name") or u["id"], "via": u.get("via"),
+                                                  "since": since, "at": now}
+            _PRESENCE_TAB[me] = key
+        here = _PRESENCE.get(key) or {}
+        for k in [k for k, e in here.items() if now - e["at"] > PRESENCE_TTL]:
+            _presence_drop(k)
+        others = [{"id": k[0], "name": e["name"], "via": e["via"], "same_person": k[0] == u["id"],
+                   "since": iso(e["since"])}
+                  for k, e in sorted((_PRESENCE.get(key) or {}).items(), key=lambda x: x[1]["since"]) if k != me]
+    return {"others": others}
+
+
+# ---------------------------------------------------------------------------
 # Per-page mutation serialization — handlers do read-modify-write on the page
 # JSON, so two concurrent mutations of the same page (second browser tab,
 # batch op overlapping a click) could each read the old file and the later

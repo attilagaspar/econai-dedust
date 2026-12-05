@@ -763,8 +763,12 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   A closed project is listed with a lock; whoever makes a project manages
   it. Screens hide the main controls a person may not use
   (`static/js/roles.js`, `data-needs`).
-- Phase B step 4 (the page warning) is planned, not built:
-  [08](08_remote_and_collaboration.md).
+- **Page warning (Phase B step 4)**: the editor shows "⚠ Also open: X"
+  when another person or another window has the same page open, and
+  "📌 Assigned to X" on a page assigned to somebody else. A warning only;
+  who-has-what-open is kept in the server's memory by a heartbeat
+  (`GET /api/page/presence`, `static/js/presence.js`), nothing is written
+  into the page file. Plan and details: [08](08_remote_and_collaboration.md).
 
 ## 14. CLI (`econai.py`)
 
@@ -783,9 +787,6 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   pages + write-back) and the record-chaining sweep + browser (H5, one
   parent label) exist; the clip-to-regions post filter and the records
   export (H6) do not.
-- **Phase B multi-user**, step 4: the "open by X" page warning. Steps 1–3
-  (sign-in and people list, activity log and names in the data, roles) are
-  built.
 - **Cross-source entity linkage** (plan, 2026-11-10) — records resolve to a
   shared authority at annotation time (same / new / successor), succession
   edges, sequence prior, entity view, entity × source-year export; first

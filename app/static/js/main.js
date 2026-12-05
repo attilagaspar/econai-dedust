@@ -228,6 +228,7 @@ async function loadPage(idx) {
   if (typeof _syncStatusChip === 'function') _syncStatusChip();
   if (typeof updateCropOriginPill === 'function') updateCropOriginPill();   // crop page → source deep link
   if (typeof _ddOnPageChange === 'function') _ddOnPageChange();
+  if (typeof _presenceOnPage === 'function') _presenceOnPage();   // who else has this page open
 }
 
 function goPage(delta) { const n=pageIdx+delta; if(n>=0&&n<pages.length) loadPage(n); }

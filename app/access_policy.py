@@ -54,6 +54,7 @@ TABLE: dict = {
     "api_search":                   (V, None, ""),
     "get_image":                    (V, None, ""),
     "get_page":                     (V, None, ""),
+    "api_page_presence":            (V, None, ""),
     "get_cell":                     (V, None, ""),
     "api_get_rules":                (V, None, ""),
     "api_get_clips":                (V, None, ""),

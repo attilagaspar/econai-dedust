@@ -893,3 +893,11 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   bar, `data-needs` controls hidden, "View only" on a project page. 8 tests
   (`tests/test_roles.py`), one of which calls every project route as a
   person with no role.
+- Dec 5 — **Page warning (Phase B step 4).** The editor sends a heartbeat
+  for the page a window has open (`GET /api/page/presence`, every 25 s,
+  new `static/js/presence.js`) and shows "⚠ Also open: X" when another
+  person or window is on the same page, "📌 Assigned to X" when the page's
+  `assignee` is somebody else. Never a block. Who-has-what-open lives in
+  the server's memory (dropped after 75 s of silence), not in the page file
+  as first planned. A caller who may only view is not listed. 4 tests
+  (`tests/test_presence.py`).
