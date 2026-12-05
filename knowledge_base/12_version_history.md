@@ -876,3 +876,20 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   `verified_by` on the page, a record decision by hand stamps `by`. The
   data-check (validator) routes now pass the same folder gate as the rest:
   a remote caller could name any absolute path there before. 7 tests.
+- Dec 5 — **Roles (Phase B step 3).** Per project a signed-in person is
+  none / view / edit / manage: their own entry in the people file or the
+  instance's default role (*view*); admins, the shared key and the local
+  caller may do everything. The guard checks every request against the
+  route's class in `app/access_policy.py` before the handler runs (project
+  from `/api/project/{name}` or the `folder` parameter; `_folder_gate` and
+  `_require` for routes that name it only in the body; a project route that
+  reaches no check answers with a refusal). Reading from a second project
+  needs view there, setting an assignee needs manage, whoever makes a
+  project manages it, a rename moves the roles. People window: default role
+  and per-person project roles (`PUT /api/people/{email}` `roles`,
+  `PUT /api/people-default-role`). `/api/projects` carries the caller's
+  role (a closed project is listed with a lock), `/api/me` the caller's
+  roles. New `static/js/roles.js` on every page: the reason of any 403 in a
+  bar, `data-needs` controls hidden, "View only" on a project page. 8 tests
+  (`tests/test_roles.py`), one of which calls every project route as a
+  person with no role.

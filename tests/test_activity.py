@@ -12,7 +12,7 @@ import uuid
 import pytest
 from PIL import Image
 
-from app import activity, access_policy
+from app import activity, access_policy, identity
 from app.server import app, PROJECTS_ROOT
 from test_identity import TOKEN, _signed, keys, signin   # noqa: F401  (fixtures)
 
@@ -46,6 +46,7 @@ def _hdr(keys, email):
 
 def test_operations_get_a_line_and_page_work_is_counted(signin, keys, log, proj):
     name, ann = proj
+    identity.set_default_role("manage")                      # roles are tests/test_roles.py's subject
     anna, boss = _hdr(keys, "anna@example.org"), _hdr(keys, "boss@example.org")
     assert signin.get("/api/pages", params={"folder": ann}, headers=anna).status_code == 200      # reading
     for stem in ("p1", "p1", "p2"):                                                               # page work
@@ -78,6 +79,7 @@ def test_operations_get_a_line_and_page_work_is_counted(signin, keys, log, proj)
 
 def test_a_status_change_carries_the_name_of_who_made_it(signin, keys, log, proj):
     name, ann = proj
+    identity.set_default_role("manage")
     anna = _hdr(keys, "anna@example.org")
     signin.patch("/api/page/flags", params={"folder": ann, "stem": "p1"}, headers=anna,
                  json={"flags": {"status": "verified"}})

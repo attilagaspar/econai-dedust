@@ -754,7 +754,16 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   change stamps `flags.status_by` / `verified_by`, a record decision by
   hand stamps `by`. What every route is lives in one table,
   `app/access_policy.py`.
-- Phase B steps 3–4 (roles, the page warning) are planned, not built:
+- **Roles (Phase B step 3)**: per project a signed-in person may do
+  nothing, view, edit or manage (their own role, or the instance's default
+  role, *view* unless changed); admins, the shared key and a local
+  instance may do everything. The server checks every request against the
+  route's class in `app/access_policy.py` and refuses with the reason in
+  words. Set in the People window (default role; per person, per project).
+  A closed project is listed with a lock; whoever makes a project manages
+  it. Screens hide the main controls a person may not use
+  (`static/js/roles.js`, `data-needs`).
+- Phase B step 4 (the page warning) is planned, not built:
   [08](08_remote_and_collaboration.md).
 
 ## 14. CLI (`econai.py`)
@@ -774,9 +783,9 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   pages + write-back) and the record-chaining sweep + browser (H5, one
   parent label) exist; the clip-to-regions post filter and the records
   export (H6) do not.
-- **Phase B multi-user**, steps 2–4: activity log and names in the data,
-  roles (view / edit / manage per project, admin per instance), the
-  "open by X" page warning. Step 1 (sign-in, people list) is built.
+- **Phase B multi-user**, step 4: the "open by X" page warning. Steps 1–3
+  (sign-in and people list, activity log and names in the data, roles) are
+  built.
 - **Cross-source entity linkage** (plan, 2026-11-10) — records resolve to a
   shared authority at annotation time (same / new / successor), succession
   edges, sequence prior, entity view, entity × source-year export; first

@@ -26,7 +26,7 @@ log — what the activity log keeps:
 label — the operation in plain words (log "op" only).
 
 A handler missing from the table is refused to everyone but admins and is
-logged as "op" under its own name; tests/test_access_policy.py fails when
+logged as "op" under its own name; tests/test_activity.py fails when
 a route has no row, so a new route cannot be added without deciding this.
 """
 from __future__ import annotations
@@ -46,6 +46,7 @@ TABLE: dict = {
     "api_people_set":               (A, OP, "person added or changed"),
     "api_people_remove":            (A, OP, "person removed"),
     "api_people_sync":              (A, OP, "people list synced with the sign-in page"),
+    "api_people_default_role":      (A, OP, "default role changed"),
     "api_activity":                 (A, None, ""),
     # ── reading a project ───────────────────────────────────────────────────
     "list_pages":                   (V, None, ""),

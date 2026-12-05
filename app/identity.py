@@ -23,8 +23,16 @@ the instance behaves as before):
                        Docker, so a rebuild keeps it)
 
 The people list is instance data, never code: who has been seen, their
-display name, whether they are an admin, whether they are blocked. The
-proxy decides who gets in at all; this list decides what they are here.
+display name, whether they are an admin, whether they are blocked, and
+their role in each project. The proxy decides who gets in at all; this
+list decides what they are here.
+
+Roles (Phase B step 3). Per project a person is one of
+    none < view < edit < manage
+— `roles: {project: role}` on the person; a project with no entry gives the
+instance's `default_role` (top level of the people file, "view" unless an
+admin changes it). An admin, the shared key and the local caller may do
+everything. What each role allows is the route table, app/access_policy.py.
 """
 from __future__ import annotations
 
@@ -37,6 +45,8 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Optional
+
+ROLES = ("none", "view", "edit", "manage")
 
 LOCAL = {"id": "local", "name": "local", "admin": True, "via": "local"}
 SHARED_KEY = {"id": "shared-key", "name": "shared key", "admin": True, "via": "token"}
@@ -228,7 +238,7 @@ def list_people() -> list:
         out.append({"email": email, "name": p.get("name") or "", "admin": email in fixed or bool(p.get("admin")),
                     "admin_fixed": email in fixed, "blocked": bool(p.get("blocked")),
                     "first_seen": p.get("first_seen"), "last_seen": p.get("last_seen"),
-                    "added_by": p.get("added_by")})
+                    "added_by": p.get("added_by"), "roles": dict(p.get("roles") or {})})
     return out
 
 
@@ -239,8 +249,94 @@ def allowed_emails() -> list:
     return sorted(env_admins() | {e for e, p in d["people"].items() if not p.get("blocked")})
 
 
-def set_person(email: str, name=None, admin=None, blocked=None, by: str = "") -> dict:
-    """Add a person or change their name / admin / blocked flags."""
+def default_role() -> str:
+    r = _load().get("default_role")
+    return r if r in ROLES else "view"
+
+
+def set_default_role(role: str) -> str:
+    if role not in ROLES:
+        raise ValueError(f"role must be one of {ROLES}")
+    with _PEOPLE_LOCK:
+        d = _load()
+        d["default_role"] = role
+        _save(d)
+    return role
+
+
+def role_of(user: dict, project: Optional[str]) -> str:
+    """The caller's role in a project."""
+    if user.get("admin"):
+        return "manage"
+    d = _load()
+    p = d["people"].get(str(user.get("id") or "").lower()) or {}
+    r = (p.get("roles") or {}).get(project) if project else None
+    if r in ROLES:
+        return r
+    r = d.get("default_role")
+    return r if r in ROLES else "view"
+
+
+def may(user: dict, project: Optional[str], need: str) -> bool:
+    return ROLES.index(role_of(user, project)) >= ROLES.index(need)
+
+
+def may_any(user: dict, need: str) -> bool:
+    """The caller has at least `need` on some project (for instance-wide
+    things that belong to whoever edits or manages somewhere)."""
+    if user.get("admin"):
+        return True
+    d = _load()
+    p = d["people"].get(str(user.get("id") or "").lower()) or {}
+    best = [d.get("default_role") if d.get("default_role") in ROLES else "view"]
+    best += [r for r in (p.get("roles") or {}).values() if r in ROLES]
+    return max(ROLES.index(r) for r in best) >= ROLES.index(need)
+
+
+def roles_view(user: dict) -> dict:
+    """What the UI needs to know about the caller's rights."""
+    if user.get("admin"):
+        return {"default_role": "manage", "roles": {}}
+    d = _load()
+    p = d["people"].get(str(user.get("id") or "").lower()) or {}
+    return {"default_role": d.get("default_role") if d.get("default_role") in ROLES else "view",
+            "roles": {k: v for k, v in (p.get("roles") or {}).items() if v in ROLES}}
+
+
+def set_role(email: str, project: str, role: Optional[str]) -> None:
+    """Give a person a role in a project; None takes the entry away (the
+    default role applies again). The person is added if not yet listed."""
+    email = email.strip().lower()
+    if role is not None and role not in ROLES:
+        raise ValueError(f"role must be one of {ROLES}")
+    with _PEOPLE_LOCK:
+        d = _load()
+        p = d["people"].setdefault(email, {"added": _now()})
+        roles = p.setdefault("roles", {})
+        if role is None:
+            roles.pop(project, None)
+        else:
+            roles[project] = role
+        _save(d)
+
+
+def rename_project(old: str, new: str) -> None:
+    """A project was renamed: everybody's role in it moves along."""
+    with _PEOPLE_LOCK:
+        d = _load()
+        hit = False
+        for p in d["people"].values():
+            roles = p.get("roles") or {}
+            if old in roles:
+                roles[new] = roles.pop(old)
+                hit = True
+        if hit:
+            _save(d)
+
+
+def set_person(email: str, name=None, admin=None, blocked=None, by: str = "", roles=None) -> dict:
+    """Add a person or change their name / admin / blocked flags, or their
+    roles (`roles`: {project: role, or None to take the entry away})."""
     email = email.strip().lower()
     if not email or "@" not in email or " " in email:
         raise ValueError("not an e-mail address")
@@ -255,6 +351,14 @@ def set_person(email: str, name=None, admin=None, blocked=None, by: str = "") ->
             p["admin"] = bool(admin)
         if blocked is not None:
             p["blocked"] = bool(blocked)
+        if roles:
+            for project, role in roles.items():
+                if role is not None and role not in ROLES:
+                    raise ValueError(f"role must be one of {ROLES}")
+                if role is None:
+                    (p.get("roles") or {}).pop(project, None)
+                else:
+                    p.setdefault("roles", {})[str(project)] = role
         _save(d)
     return next(x for x in list_people() if x["email"] == email)
 

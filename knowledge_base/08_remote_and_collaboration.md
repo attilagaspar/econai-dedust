@@ -88,8 +88,10 @@ tunnel is the user's step. Rollout he chose: the sign-in is tried on a new
 hostname of the instance while the old hostname stays open with the shared
 token, and the old one is closed only when he says so. Step 1 and 1b went
 live on the Azure instance 2026-12-05. Step 2 BUILT 2026-12-05
-(`app/activity.py`, `app/access_policy.py`, `tests/test_activity.py`), not
-yet deployed. Steps 3–4 not built.**
+(`app/activity.py`, `app/access_policy.py`, `tests/test_activity.py`) and
+step 3 BUILT 2026-12-05 (roles: `app/identity.py`, the guard,
+`app/static/js/roles.js`, `tests/test_roles.py`); neither is deployed yet.
+Step 4 not built.**
 
 Wanted: colleagues and RAs get personal access, the instance knows who may
 do what, and it records who did what and when (who started the GPU server).
@@ -222,14 +224,54 @@ A log of operations, not a history of every edit.
   while a hostname is still open to the token, the log cannot name those
   people.
 
-### Step 3 — roles enforced (not built)
+### Step 3 — roles enforced (BUILT 2026-12-05)
 
-The check sits in the guard. Every route is put in a class (view / edit /
-manage / admin); a route with no class is refused to non-admins, and a test
-fails when a route is added without one. The project comes from the path
-(`/api/project/{name}/…`) or from the `folder` parameter. Roles per person
-per project live in the people file, with an instance default (*view*).
-The UI hides what a person may not use; the server refuses either way.
+- **The roles.** Per project a person is `none < view < edit < manage`:
+  their own entry (`roles: {project: role}` on the person in the people
+  file) or, where they have none, the instance's `default_role` (top level
+  of the people file; *view* until an admin changes it). Admins, the
+  shared key and the local caller may do everything, so a local instance
+  and the still-open token hostname behave as before.
+- **What each role allows** is the route's class in `app/access_policy.py`
+  (step 2's table): `view` reads and exports; `edit` works on one page or
+  record, including a model call on one cell; `manage` runs whole-project
+  operations, settings, imports, training. Instance-wide things:
+  `any_edit` (notes, an entity made by hand) for whoever edits somewhere,
+  `any_manage` (new project, GPU server start/stop, entity merges, OCR and
+  container settings) for whoever manages somewhere, `admin` for people,
+  GPU profiles, deleting a project, purging the trash. A handler with no
+  row is admin-only.
+- **Where the check sits** (`app/server.py`): `_served` asks `_role_check`
+  before the handler runs — the project is the `{name}` of
+  `/api/project/{name}/…` or the first folder under `projects/` of a
+  `folder` query parameter. A route that names its folder only in the
+  body is checked by `_folder_gate` (every folder passes it) or by
+  `_require(project, need)` in the handler. A response from a
+  project-class route that reached no check is replaced by a refusal, so
+  nothing is handed out unchecked; `tests/test_roles.py` calls every such
+  route as a person with no role and keeps the list of body-only routes.
+  A refusal is a 403 with the reason in words ("You have view access to
+  project 'x'; this needs edit access…") and is logged like any other
+  outcome.
+- **Second projects.** Copying a schema or a dataset declaration from
+  another project, and inference / fine-tuning from another project's
+  model, need `view` there. Setting `flags.assignee` needs `manage`. The
+  trash and `projects/` itself are admin-only as folders.
+- **Who makes a project manages it** (new, clone, inbox import with
+  create); a rename moves everybody's role along.
+- **Screen.** People window: the default role, and per person the
+  projects where they differ from it. A person who is not an admin sees
+  their own rights there. `/api/projects` carries the caller's `role`; a
+  project with `none` is listed with a lock and does not open. `/api/me`
+  carries `default_role`, `roles`, `any_edit`, `any_manage`.
+  `static/js/roles.js` (loaded by every page) shows the reason of any 403
+  in a bar, sets `<body data-role data-admin>`, hides controls tagged
+  `data-needs="edit|manage|admin"`, and shows "View only" on a page about
+  one project. Tagged so far: the project view's settings, import,
+  training and GPU cards and its Rename / Delete buttons; everything else
+  is refused by the server with the reason shown.
+- **Not covered:** scoring a model on its held-out projects reads those
+  projects' pages with only `manage` on the model's own project.
 
 ### Step 4 — page warning (not built)
 

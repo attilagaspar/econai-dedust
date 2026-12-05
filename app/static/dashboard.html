@@ -107,6 +107,7 @@ header span { color: #888; font-size: 0.85rem; }
 .people-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
 .people-table th { text-align: left; color: #888; font-weight: 500; padding: 4px 6px; border-bottom: 1px solid #0f3460; }
 .people-table td { padding: 4px 6px; border-bottom: 1px solid #12284d; vertical-align: middle; }
+.pp-sel { background: #0d1b35; border: 1px solid #1c3566; color: #ddd; border-radius: 3px; padding: 2px 5px; font-size: 0.8rem; }
 .people-table input[type=text] { width: 100%; background: #0d1b35; border: 1px solid #1c3566; color: #ddd; border-radius: 3px; padding: 2px 5px; font-size: 0.8rem; }
 .people-table tr.blocked td { color: #777; }
 .auth-group { padding: 8px 12px 6px; border-bottom: 1px solid #1a3a6e; }
@@ -295,6 +296,7 @@ header span { color: #888; font-size: 0.85rem; }
 .import-results .ok  { color: #4caf50; }
 .import-results .err { color: #e94560; }
 </style>
+<script src="/static/js/roles.js"></script>
 </head>
 <body>
 
@@ -407,7 +409,7 @@ header span { color: #888; font-size: 0.85rem; }
 
 <!-- Who is signed in, and the people list (admins) -->
 <div class="modal-bg" id="people-modal" onclick="if (event.target === this) closePeopleModal()">
-  <div class="modal" style="width:760px;">
+  <div class="modal" style="width:860px;max-width:96vw;">
     <h3>👤 <span id="pp-me"></span></h3>
     <div id="pp-body"></div>
     <div class="modal-footer">
@@ -962,9 +964,10 @@ function projectRowHtml(p) {
     `<span class="tag-chip ${t === tagFilter ? 'on' : ''}" data-tag="${escHtml(t)}"
            onclick="event.stopPropagation();setTagFilter(this.dataset.tag)"
            title="${t === tagFilter ? 'click to show all projects' : 'click to show only projects tagged ' + escHtml(t)}">${escHtml(t)}</span>`).join('');
+  const closed = p.role === 'none';
   return `
-      <div class="project-row ${active}" onclick="selectProject('${p.name}')">
-        <div class="proj-name">${p.name}</div>
+      <div class="project-row ${active}" onclick="selectProject('${p.name}')"${closed ? ' style="opacity:.5;" title="You have no access to this project"' : ''}>
+        <div class="proj-name">${closed ? '🔒 ' : ''}${p.name}</div>
         <div class="proj-meta">
           <span>Type ${p.type}</span>
           <span>${p.pages} pages</span>
@@ -988,9 +991,10 @@ function _applySidebarView() {
   ['projects', 'entities', 'notes', 'models'].forEach(k => document.getElementById('sv-' + k)?.classList.toggle('on', sidebarView === k));
   const isProj = sidebarView === 'projects', isNotes = sidebarView === 'notes';
   const nb = document.getElementById('btn-new-project');
-  if (nb) { nb.style.display = (isProj || isNotes) ? '' : 'none'; nb.textContent = isNotes ? '+ Topic' : '+ New'; nb.title = isNotes ? 'A new topic of notes' : ''; }
+  const mayNew = !_me || _me.admin || (isNotes ? _me.any_edit : _me.any_manage);   // a project: managers; a topic: editors
+  if (nb) { nb.style.display = ((isProj || isNotes) && mayNew) ? '' : 'none'; nb.textContent = isNotes ? '+ Topic' : '+ New'; nb.title = isNotes ? 'A new topic of notes' : ''; }
   const ib = document.getElementById('btn-inbox');
-  if (ib) ib.style.display = (isProj && _inboxEnabled) ? '' : 'none';
+  if (ib) ib.style.display = (isProj && _inboxEnabled && (!_me || _me.admin || _me.any_manage)) ? '' : 'none';
   const tb = document.getElementById('btn-trash');
   if (tb) tb.style.display = isProj ? '' : 'none';
 }
@@ -999,12 +1003,13 @@ let _inboxEnabled = false;
 let _me = null, _ppArmed = null;
 async function initMe() {
   try { _me = await (await fetch('/api/me')).json(); } catch (e) { _me = null; }
+  _applySidebarView();
   const el = document.getElementById('hdr-user');
   // an instance without sign-in has one caller, "local": nothing to show
   if (!el || !_me || (!_me.signin && _me.via === 'local')) return;
   el.textContent = '👤 ' + (_me.via === 'token' ? 'shared key' : (_me.name || _me.id));
   el.title = (_me.via === 'access' ? `Signed in as ${_me.id}` : _me.via === 'token' ? 'In with the shared key (no personal sign-in)' : 'On the server itself')
-    + (_me.admin ? ' — admin: click for the people list' : '');
+    + (_me.admin ? ' — admin: click for the people list' : ' — click to see what you may do here');
   el.classList.add('on');
 }
 function closePeopleModal() { document.getElementById('people-modal').classList.remove('open'); }
@@ -1023,15 +1028,35 @@ async function openPeopleModal() {
 async function _ppRender(msg) {
   const body = document.getElementById('pp-body');
   if (!_me.admin) {
-    body.innerHTML = '<p style="font-size:0.85rem;color:#999;">You are signed in. The people list is for admins of this instance.</p>';
+    const own = Object.entries(_me.roles || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    body.innerHTML = `<p style="font-size:0.85rem;color:#bbb;margin:0 0 8px;">In every project you may: <b>${_roleWord(_me.default_role)}</b>${own.length ? ', except:' : '.'}</p>`
+      + (own.length ? `<table class="people-table">${own.map(([p, r]) => `<tr><td>${escHtml(p)}</td><td>${_roleWord(r)}</td></tr>`).join('')}</table>` : '')
+      + `<p style="font-size:0.78rem;color:#778;margin:10px 0 0;">${_ROLE_HELP}<br>An admin of this instance can change this.</p>`;
     return;
   }
   let d;
   try { d = await _notesApi('GET', '/api/people'); }
   catch (e) { body.innerHTML = `<p style="color:#f87171;font-size:0.85rem;">${escHtml(e.message)}</p>`; return; }
   const door = d.door || {};
+  const roleOpts = (cur, withDefault) => (withDefault ? [''] : []).concat(d.roles || []).map(r =>
+    `<option value="${r}" ${r === cur ? 'selected' : ''}>${r ? _roleWord(r) : 'default (' + _roleWord(d.default_role) + ')'}</option>`).join('');
   const rows = (d.people || []).map(p => {
     const em = escHtml(p.email), self = p.email === _me.id, fixed = p.admin_fixed;
+    const own = Object.entries(p.roles || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    const open = _ppOpen === p.email;
+    // the person's own roles: one line per project where they differ from the default
+    const rolesRow = !open ? '' : `<tr><td colspan="7" style="background:#0c1930;padding:8px 10px 10px 22px;">
+        ${p.admin ? '<span style="color:#889;">An admin may do everything in every project.</span>' : `
+        ${own.map(([proj, r]) => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
+            <span style="flex:1;">${escHtml(proj)}</span>
+            <select class="pp-sel" onchange="_ppRole('${em}', '${escHtml(proj)}', this.value)">${roleOpts(r, true)}</select></div>`).join('')
+          || '<div style="color:#889;margin-bottom:6px;">The default in every project.</div>'}
+        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
+          <select class="pp-sel" id="pp-role-proj" style="flex:1;"><option value="">a project…</option>${
+            (d.projects || []).filter(n => !(n in (p.roles || {}))).map(n => `<option>${escHtml(n)}</option>`).join('')}</select>
+          <select class="pp-sel" id="pp-role-role">${roleOpts('edit', false)}</select>
+          <button class="btn btn-secondary" style="padding:2px 8px;" onclick="_ppRoleAdd('${em}')">Set</button>
+        </div>`}</td></tr>`;
     return `<tr class="${p.blocked ? 'blocked' : ''}">
       <td>${em}${self ? ' <span style="color:#667;">(you)</span>' : ''}</td>
       <td><input type="text" value="${escHtml(p.name || '')}" placeholder="name" onchange="_ppSet('${em}', {name: this.value})"></td>
@@ -1039,12 +1064,14 @@ async function _ppRender(msg) {
         <input type="checkbox" ${p.admin ? 'checked' : ''} ${fixed || self ? 'disabled' : ''} onchange="_ppSet('${em}', {admin: this.checked})"></td>
       <td style="text-align:center;" title="${self || fixed ? 'Cannot be blocked here' : 'A blocked person is refused by this instance even if the sign-in page lets them through'}">
         <input type="checkbox" ${p.blocked ? 'checked' : ''} ${fixed || self ? 'disabled' : ''} onchange="_ppSet('${em}', {blocked: this.checked})"></td>
+      <td style="white-space:nowrap;"><a href="#" style="color:#7fb0ff;text-decoration:none;" onclick="_ppOpen = ${open ? 'null' : `'${em}'`}; _ppRender(); return false;"
+            title="What this person may do in each project">${p.admin ? 'everything' : own.length ? `${own.length} of their own` : 'default'} ${open ? '▴' : '▾'}</a></td>
       <td style="color:#889;white-space:nowrap;">${p.last_seen ? _fmtWhen(p.last_seen) : '<span style="color:#556;">never</span>'}</td>
       <td style="text-align:right;white-space:nowrap;">${self || fixed ? '' :
         (_ppArmed === p.email
           ? `<button class="btn btn-secondary" style="padding:2px 8px;background:#7f1d1d;" onclick="_ppRemove('${em}')">Remove — sure?</button>`
           : `<button class="btn btn-secondary" style="padding:2px 8px;" onclick="_ppArmed='${em}'; _ppRender()" title="${door.configured ? 'Take this person off the list: they no longer get in.' : 'Forget this person. It does not keep them out: block them, or remove them on the sign-in side.'}">Remove</button>`)}</td>
-    </tr>`;
+    </tr>${rolesRow}`;
   }).join('');
   // where this instance keeps the sign-in side's allow list, the people list IS the guest list
   const doorLine = !door.configured ? '' :
@@ -1062,7 +1089,12 @@ async function _ppRender(msg) {
       ? `<p style="font-size:0.8rem;color:#888;margin:0 0 6px;">The people on this list get in through the sign-in page with their e-mail address. A blocked or removed person does not. Dedust keeps the sign-in side's list (rule group “${escHtml(door.group || '')}”) the same as this one.</p>`
       : `<p style="font-size:0.8rem;color:#888;margin:0 0 10px;">Who gets in at all is decided on the sign-in side. This list is what they are here: a person appears at their first visit, or when you add them.</p>`) +
     doorLine +
-    `<table class="people-table"><tr><th>E-mail</th><th>Name</th><th style="text-align:center;">Admin</th><th style="text-align:center;">Blocked</th><th>Last seen</th><th></th></tr>${rows || '<tr><td colspan="6" style="color:#667;">Nobody yet.</td></tr>'}</table>
+    `<div style="font-size:0.8rem;color:#bbb;margin:0 0 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+       <span>In every project, a person on this list may:</span>
+       <select class="pp-sel" onchange="_ppDefaultRole(this.value)" title="The default role. A person's own role in a project (under Projects) goes before it.">${roleOpts(d.default_role, false)}</select>
+       <span style="color:#778;" title="${_ROLE_HELP}">what do these mean? ⓘ</span>
+     </div>
+     <table class="people-table"><tr><th>E-mail</th><th>Name</th><th style="text-align:center;">Admin</th><th style="text-align:center;">Blocked</th><th>Projects</th><th>Last seen</th><th></th></tr>${rows || '<tr><td colspan="7" style="color:#667;">Nobody yet.</td></tr>'}</table>
      <div style="display:flex;gap:8px;margin-top:12px;align-items:center;">
        <input id="pp-new" type="text" placeholder="e-mail address" style="flex:2;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
        <input id="pp-new-name" type="text" placeholder="name (optional)" style="flex:1;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
@@ -1082,6 +1114,27 @@ async function _ppSet(email, patch) {
     const r = await _notesApi('PUT', '/api/people/' + encodeURIComponent(email), patch);
     _ppArmed = null;
     await _ppRender(_ppAfter(r, 'Saved.', 'blocked' in patch ? (patch.blocked ? 'They no longer get in.' : 'They can sign in again.') : ''));
+  } catch (e) { await _ppRender({text: e.message, err: true}); }
+}
+// roles: none < view < edit < manage, per project; the default applies where a person has none of their own
+const _ROLE_HELP = 'View: look at pages and data, export. Edit: also work on a page or a record (boxes, text, status, a model call on one cell). Manage: also whole-project runs, settings, imports, training and the GPU server. Nothing: the project is listed but closed.';
+function _roleWord(r) { return ({none: 'nothing', view: 'view', edit: 'edit', manage: 'manage'})[r] || r; }
+let _ppOpen = null;
+async function _ppRole(email, project, role) {
+  try {
+    await _notesApi('PUT', '/api/people/' + encodeURIComponent(email), {roles: {[project]: role || null}});
+    await _ppRender({text: role ? `${email} may now ${_roleWord(role) === 'nothing' ? 'do nothing' : _roleWord(role)} in ${project}.` : `${email} has the default role in ${project} again.`});
+  } catch (e) { await _ppRender({text: e.message, err: true}); }
+}
+async function _ppRoleAdd(email) {
+  const project = document.getElementById('pp-role-proj').value, role = document.getElementById('pp-role-role').value;
+  if (!project) { await _ppRender({text: 'Choose a project first.', err: true}); return; }
+  await _ppRole(email, project, role);
+}
+async function _ppDefaultRole(role) {
+  try {
+    await _notesApi('PUT', '/api/people-default-role', {role});
+    await _ppRender({text: `Saved. In every project, a person may now ${_roleWord(role) === 'nothing' ? 'do nothing' : _roleWord(role)} unless they have a role of their own there.`});
   } catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 async function _ppAdd() {
@@ -1724,8 +1777,19 @@ function renderProjectList() {
 // ============================================================
 async function selectProject(name) {
   flushNotes();   // a pending notes edit of the previous project is saved now
+  const listed = projects.find(p => p.name === name);
+  if (listed && listed.role === 'none') {            // listed, but closed to this person
+    activeProj = null;
+    DedustRoles.setProject(null);
+    renderProjectList();
+    document.getElementById('detail-panel').innerHTML =
+      `<div class="empty"><div class="big">🔒</div>You have no access to project <b>${escHtml(name)}</b>.<br>Ask an admin of this Dedust instance.</div>`;
+    return;
+  }
   const res  = await fetch(`/api/project/${name}`);
+  if (res.status === 403) return;                    // the reason is shown by roles.js
   const data = await res.json();
+  DedustRoles.setProject(name);
   activeProj = { name, ...data };
   localStorage.setItem('lastProject', name);
   renderProjectList(); // re-render sidebar to update active highlight
@@ -2128,9 +2192,9 @@ function renderDetail() {
 
   detail.innerHTML = `
     <h2 style="display:flex;align-items:center;gap:12px;">${cfg.name}
-      <button class="btn btn-secondary" style="font-size:0.72rem;padding:3px 10px;" onclick="renameActiveProject()"
+      <button class="btn btn-secondary" style="font-size:0.72rem;padding:3px 10px;" onclick="renameActiveProject()" data-needs="manage"
               title="Rename the project (the folder on disk is renamed too)">✏ Rename</button>
-      <button class="btn btn-secondary" style="font-size:0.72rem;padding:3px 10px;color:#e94560;border-color:#e9456055;" onclick="deleteActiveProject()"
+      <button class="btn btn-secondary" style="font-size:0.72rem;padding:3px 10px;color:#e94560;border-color:#e9456055;" onclick="deleteActiveProject()" data-needs="admin"
               title="Delete the project — the folder is moved to projects/_trash (recoverable)">🗑 Delete</button>
       <button class="btn btn-primary" style="margin-left:auto;" onclick="openEditor()"
               title="Open the annotation editor on this project">📝 Open Editor</button>
@@ -2141,11 +2205,11 @@ function renderDetail() {
     <div class="card">
       <h3>Notes <small id="notes-state" style="color:#666;font-weight:normal;text-transform:none;letter-spacing:0;margin-left:8px;"></small></h3>
       <textarea id="proj-notes" placeholder="Notes about this project — saved automatically while you type"
-                oninput="notesChanged()">${escHtml(notes)}</textarea>
+                oninput="notesChanged()" ${DedustRoles.may('manage', activeProj.name) ? '' : 'readonly title="Only a manager of the project can change its notes"'}>${escHtml(notes)}</textarea>
     </div>
 
     <!-- Tags: short labels shown as chips in the project list; click one there to filter -->
-    <div class="card">
+    <div class="card" data-needs="manage">
       <h3>Tags <small style="color:#666;font-weight:normal;">— short labels shown in the project list; click a tag there to filter by it</small></h3>
       <div id="tag-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;"></div>
       <div style="display:flex;gap:6px;align-items:center;">
@@ -2159,7 +2223,7 @@ function renderDetail() {
     </div>
 
     <!-- Label palette -->
-    <div class="card">
+    <div class="card" data-needs="manage">
       <h3>Labels <small style="color:#666;font-weight:normal;">— the annotation types of this project</small></h3>
       <div id="lbl-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;"></div>
       <div style="display:flex;gap:6px;align-items:center;">
@@ -2178,7 +2242,7 @@ function renderDetail() {
     </div>
 
     <!-- Import pages -->
-    <div class="card">
+    <div class="card" data-needs="manage">
       <h3>Import Pages</h3>
       <p style="font-size:0.82rem;color:#888;margin-bottom:12px">
         Select PDF or image files to import. PDFs are split into pages automatically
@@ -2227,7 +2291,7 @@ function renderDetail() {
     </div>
 
     <!-- Prepare training data -->
-    <div class="card">
+    <div class="card" data-needs="manage">
       <h3>Prepare Training Data</h3>
       <p style="font-size:0.82rem;color:#888;margin-bottom:12px">
         Converts your annotated LabelMe JSONs to COCO format and generates the training &amp; inference scripts.
@@ -2326,7 +2390,7 @@ function renderDetail() {
     </div>
 
     <!-- Train & Infer -->
-    <div class="card">
+    <div class="card" data-needs="manage">
       <h3>Train &amp; Infer on GPU Server</h3>
       <p style="font-size:0.82rem;color:#888;margin-bottom:12px">
         Pushes data to the server, runs training or inference inside Docker, and streams the live log.
@@ -2409,7 +2473,7 @@ function renderDetail() {
     </div>
 
     <!-- Server config -->
-    <div class="card">
+    <div class="card" data-needs="manage">
       <h3>GPU Server &nbsp;<small id="conn-status-label">${connStatus}</small></h3>
       <div class="field-row" title="Named GPU backends (koren / azure-gpu / …). Profiles live on THIS instance (paths differ per machine); the project only remembers the name. Switching does NOT move trained models — they stay on the old server.">
         <label>Profile</label>
@@ -2450,7 +2514,7 @@ function renderDetail() {
     </div>
 
     <!-- Docker container config -->
-    <div class="card" id="docker-cfg-card">
+    <div class="card" id="docker-cfg-card" data-needs="manage">
       <h3>🐳 Docker Containers</h3>
       <p style="font-size:0.82rem;color:#888;margin-bottom:12px">
         Names of the Docker containers on the GPU server. If a name doesn't exist yet,

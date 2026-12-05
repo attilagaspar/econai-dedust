@@ -73,7 +73,8 @@ def test_nothing_configured_means_one_local_caller(monkeypatch, client):
     for k in ("DEDUST_ACCESS_TEAM", "DEDUST_ACCESS_AUD", "ECONAI_TOKEN"):
         monkeypatch.delenv(k, raising=False)
     d = client.get("/api/me").json()
-    assert d == {"id": "local", "name": "local", "admin": True, "via": "local", "signin": False}
+    assert d == {"id": "local", "name": "local", "admin": True, "via": "local", "signin": False,
+                 "default_role": "manage", "roles": {}, "any_edit": True, "any_manage": True}
 
 
 def test_a_signed_token_lets_the_person_in_by_name(signin, keys):

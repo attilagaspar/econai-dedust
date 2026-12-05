@@ -185,25 +185,115 @@ def _route_of(scope) -> tuple:
     return None, {}
 
 
+_ROLE_WORDS = {"none": "no access to", "view": "view access to", "edit": "edit access to",
+               "manage": "manage access to"}
+
+
+def _role_refusal(project: Optional[str], need: str, have: str) -> str:
+    where = f"project '{project}'" if project else "this"
+    return (f"You have {_ROLE_WORDS[have]} {where}; this needs {need} access. "
+            "Ask an admin of this Dedust instance.")
+
+
+def _require(project: Optional[str], need: str) -> None:
+    """The caller must be at least `need` in `project` (roles: app/identity.py).
+    Every request about a project passes here at least once: in the guard
+    when the address names the project, in `_folder_gate` when a folder
+    does, or called by the handler when only the request's body does."""
+    i = _activity.info()
+    if i is not None:
+        i["gated"] = True
+    u = _identity.current()
+    if u.get("admin"):
+        return
+    if not project or project == "_trash":          # projects/ itself, the trash
+        raise HTTPException(status_code=403, detail="Only an admin of this instance can open this folder")
+    have = _identity.role_of(u, project)
+    if _identity.ROLES.index(have) < _identity.ROLES.index(need):
+        raise HTTPException(status_code=403, detail=_role_refusal(project, need, have))
+
+
+def _require_any(need: str) -> None:
+    """The caller must be at least `need` in some project."""
+    if not _identity.may_any(_identity.current(), need):
+        raise HTTPException(status_code=403,
+                            detail=f"This needs {need} access to at least one project. "
+                                   "Ask an admin of this Dedust instance.")
+
+
+def _made_project(name: str) -> None:
+    """Whoever makes a project manages it."""
+    u = _identity.current()
+    if u.get("via") == "access" and "@" in str(u.get("id")):
+        _identity.set_role(u["id"], name, "manage")
+
+
+def _role_check(user: dict, role: str, info: dict, request) -> Optional[str]:
+    """Why `user` may not call a route of class `role` (app/access_policy.py);
+    None when they may. For a route about one project the check is made here
+    when the address says which project (its name, or a `folder`); otherwise
+    `info["need"]` is left for `_folder_gate` / `_require` to check."""
+    if user.get("admin") or role in ("open", "any"):
+        info["gated"] = True
+        return None
+    if role == "admin":
+        return "Only an admin of this instance can do this"
+    if role in ("any_edit", "any_manage"):
+        info["gated"] = True
+        need = role[4:]
+        return None if _identity.may_any(user, need) else (
+            f"This needs {need} access to at least one project. Ask an admin of this Dedust instance.")
+    info["need"] = role
+    project = info.get("project")
+    if project is None and request.query_params.get("folder"):
+        p = Path(request.query_params["folder"])
+        try:
+            parts = (p if p.is_absolute() else Path.cwd() / p).resolve().relative_to(PROJECTS_ROOT).parts
+        except (ValueError, OSError):
+            return "Remote sessions may only access folders under projects/"
+        project = parts[0] if parts else ""
+        if not project or project == "_trash":
+            return "Only an admin of this instance can open this folder"
+    if project is not None:
+        info["gated"] = True
+        have = _identity.role_of(user, project)
+        if _identity.ROLES.index(have) < _identity.ROLES.index(role):
+            return _role_refusal(project, role, have)
+    return None
+
+
 async def _served(request, call_next, user: dict):
-    """Run a request the guard has let through as `user`, and hand it to the
-    activity log when it is done (app/activity.py; what is kept is the
-    route's row in app/access_policy.py)."""
+    """Run a request the guard has let through as `user`: check the caller's
+    role against the route's class, and hand the finished request to the
+    activity log (app/activity.py). Class and log kind are the route's row
+    in app/access_policy.py."""
     if request.url.path.startswith("/static/"):
         return await call_next(request)
     route, params = _route_of(request.scope)
     if route is None:
         return await call_next(request)
     fn = getattr(route.endpoint, "__name__", "")
-    _role, kind, label = _policy.of(fn, request.method)
+    role, kind, label = _policy.of(fn, request.method)
     info = {"fn": fn}
     if route.path.startswith("/api/project/{name}"):
         info["project"] = params.get("name")
     tok = _activity.begin(info)
     t0, status = time.time(), 500
     try:
+        from fastapi.responses import JSONResponse
+        refusal = _role_check(user, role, info, request)
+        if refusal:
+            status = 403
+            return JSONResponse({"detail": refusal}, status_code=403)
         resp = await call_next(request)
         status = resp.status_code
+        if status < 400 and not info.get("gated"):
+            # A route about a project that never said which one. Nothing is
+            # handed out unchecked; tests/test_roles.py keeps this from happening.
+            status = 403
+            return JSONResponse({"detail": "This request was not checked against a project "
+                                           "(a fault in Dedust: tell the person who runs it)"},
+                                status_code=403)
         return resp
     finally:
         _activity.end(tok)
@@ -295,6 +385,8 @@ def api_me():
            "via": u.get("via"), "signin": _identity.enabled()}
     if u.get("via") == "access":
         out["logout"] = "/cdn-cgi/access/logout"
+    out.update(_identity.roles_view(u))           # default_role + roles {project: role}
+    out["any_edit"], out["any_manage"] = _identity.may_any(u, "edit"), _identity.may_any(u, "manage")
     return out
 
 
@@ -302,6 +394,11 @@ class PersonBody(BaseModel):
     name:    Optional[str] = None
     admin:   Optional[bool] = None
     blocked: Optional[bool] = None
+    roles:   Optional[dict] = None       # {project: "none"|"view"|"edit"|"manage", or null = the default again}
+
+
+class DefaultRoleBody(BaseModel):
+    role: str
 
 
 @app.get("/api/people")
@@ -310,7 +407,9 @@ def api_people():
     in. `door` says whether the sign-in side's allow list is kept by this
     instance and whether it is the same as this list right now."""
     _require_admin()
-    return {"people": _identity.list_people(), "signin": _identity.enabled(), "door": _access_list.status()}
+    return {"people": _identity.list_people(), "signin": _identity.enabled(), "door": _access_list.status(),
+            "default_role": _identity.default_role(), "roles": list(_identity.ROLES),
+            "projects": [p["name"] for p in list_projects()]}
 
 
 @app.put("/api/people/{email}")
@@ -328,10 +427,28 @@ def api_people_set(email: str, body: PersonBody):
         raise HTTPException(status_code=400, detail="This admin is set in the server's configuration (DEDUST_ADMINS) "
                                                     "and can only be changed there")
     try:
-        person = _identity.set_person(email, body.name, body.admin, body.blocked, by=me["id"])
+        person = _identity.set_person(email, body.name, body.admin, body.blocked, by=me["id"],
+                                      roles=body.roles)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return {"ok": True, "person": person, "door": _access_list.sync()}
+    if body.roles:
+        _activity.note(person=email, roles=body.roles)
+    only_roles = body.roles and body.name is None and body.admin is None and body.blocked is None
+    return {"ok": True, "person": person,
+            "door": _access_list.status() if only_roles else _access_list.sync()}
+
+
+@app.put("/api/people-default-role")
+def api_people_default_role(body: DefaultRoleBody):
+    """What a signed-in person may do in a project where they have no role
+    of their own: none, view, edit or manage."""
+    _require_admin()
+    try:
+        role = _identity.set_default_role(body.role)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _activity.note(role=role)
+    return {"ok": True, "default_role": role}
 
 
 @app.delete("/api/people/{email}")
@@ -442,10 +559,12 @@ def _project_of(p: Path) -> Optional[str]:
         return p.parent.name if p.name == "annotations" else p.name
 
 
-def _folder_gate(p: Path) -> Path:
+def _folder_gate(p: Path, need: Optional[str] = None) -> Path:
     """Every folder a request names passes here: authorized REMOTE requests
-    (see _remote_guard) are caged to the repo's projects/ root, and the
-    project is written down for the activity log."""
+    (see _remote_guard) are caged to the repo's projects/ root, the project
+    is written down for the activity log, and the caller's role in it is
+    checked against what the route needs (`need` overrides that, for a
+    second folder the request only reads from)."""
     if _REMOTE_REQ.get():
         try:
             rp = p.resolve()
@@ -454,7 +573,11 @@ def _folder_gate(p: Path) -> Path:
             raise HTTPException(status_code=403,
                 detail="Remote sessions may only access folders under projects/")
         p = rp
-    _activity.note_project(_project_of(p))
+    project = _project_of(p)
+    _activity.note_project(project)
+    need = need or (_activity.info() or {}).get("need")
+    if need:
+        _require(project, need)
     return p
 
 
@@ -5018,7 +5141,13 @@ def api_notes_delete(tid: str, nid: str):
 
 @app.get("/api/projects")
 def api_list_projects():
-    return {"projects": list_projects()}
+    """Every project, each with the caller's `role` in it. A project the
+    caller may not open (role "none") is still listed."""
+    u = _identity.current()
+    out = list_projects()
+    for p in out:
+        p["role"] = _identity.role_of(u, p["name"])
+    return {"projects": out}
 
 
 @app.get("/api/project/{name}")
@@ -5246,6 +5375,7 @@ def api_new_project(body: NewProject):
     from app.pipeline import create_project
     try:
         pdir = create_project(body.name, body.type, body.labels)
+        _made_project(pdir.name)
         return {"ok": True, "path": str(pdir)}
     except (FileExistsError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -5259,6 +5389,7 @@ def api_rename_project(name: str, body: RenameProject):
     from app.pipeline import rename_project
     try:
         pdir = rename_project(name, body.new_name)
+        _identity.rename_project(name, pdir.name)     # everybody's role moves along
         return {"ok": True, "name": pdir.name, "path": str(pdir)}
     except (FileNotFoundError, FileExistsError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -5317,6 +5448,8 @@ def api_trash_restore_pages(body: TrashPagesBody):
     from app.pipeline import PROJECTS_ROOT
     if not body.stems:
         raise HTTPException(status_code=400, detail="No stems given")
+    _require(body.project, "manage")
+    _activity.note_project(body.project)
     try:
         result = trash.restore_pages(PROJECTS_ROOT, body.project, body.stems)
     except FileNotFoundError as e:
@@ -5353,7 +5486,9 @@ class CloneProject(BaseModel):
 def api_clone_project(name: str, body: CloneProject):
     from app.pipeline import clone_project
     try:
+        _require_any("manage")                        # a clone is a new project
         pdir = clone_project(name, body.new_name)
+        _made_project(pdir.name)
         return {"ok": True, "path": str(pdir)}
     except (FileNotFoundError, FileExistsError) as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -6437,10 +6572,14 @@ def api_inbox_ingest(body: InboxIngestBody):
         raise HTTPException(status_code=409,
                             detail=f"An import for '{busy[0]}' is already running")
     if body.create:
+        _require_any("manage")
         try:
             create_project(body.project, body.type, body.labels)
         except (FileExistsError, ValueError) as e:
             raise HTTPException(status_code=400, detail=str(e))
+        _made_project(body.project)
+    _require(body.project, "manage")
+    _activity.note_project(body.project)
     pdir = project_dir(body.project)
     if not pdir.exists():
         raise HTTPException(status_code=404, detail=f"No project '{body.project}'")
@@ -7244,6 +7383,8 @@ def api_page_flags(folder: str = Query(...), stem: str = Query(...),
     data = json.loads(jf.read_text(encoding="utf-8"))
     flags = data.get("flags") or {}
     old_status = flags.get("status") or "predicted"
+    if "assignee" in (body.flags or {}) and body.flags["assignee"] != flags.get("assignee"):
+        _require(_project_of(d), "manage")            # who works on a page is the manager's call
     flags.update(body.flags or {})
     if "status" in (body.flags or {}) and flags.get("status") != old_status:
         _stamp_status(flags)
@@ -7329,6 +7470,7 @@ def api_copy_schema(folder: str = Query(...), body: SchemaCopy = ...):
     (never overwrites: 409 when the name is taken here)."""
     if not body.from_project or any(ch in body.from_project for ch in "/\\") or body.from_project.startswith("."):
         raise HTTPException(status_code=400, detail="from_project must be a project name")
+    _require(body.from_project, "view")
     src = PROJECTS_ROOT / body.from_project / "schemas" / f"{_safe_schema_name(body.name)}.json"
     if not src.exists():
         raise HTTPException(status_code=404, detail=f"No schema {body.name!r} in project {body.from_project!r}")
@@ -9596,6 +9738,7 @@ class InferFromRequest(BaseModel):
 async def api_infer_from(name: str, source: str, body: InferFromRequest = InferFromRequest()):
     """Run inference on name's images using source project's trained model. Streams log via SSE."""
     from app import ssh_ops
+    _require(source, "view")
     try:
         # The scope belongs to the SOURCE model; the parent label must exist
         # in the target project too (its pages supply the parents).
@@ -9871,6 +10014,7 @@ async def api_finetune_from(name: str, source: str,
     from app import ssh_ops
     from app.coco_convert import prepare_training_data
 
+    _require(source, "view")
     try:
         try:
             cfg     = load_config(name)
@@ -13524,6 +13668,7 @@ def api_datasets_copy(folder: str = Query(...), body: DatasetCopy = ...):
     overwrites: 409 when the name is taken here)."""
     if not body.from_project or any(ch in body.from_project for ch in "/\\") or body.from_project.startswith("."):
         raise HTTPException(status_code=400, detail="from_project must be a project name")
+    _require(body.from_project, "view")
     safe = re.sub(r"[^A-Za-z0-9_\-]+", "", body.name or "")
     src = PROJECTS_ROOT / body.from_project / "datasets" / f"{safe}.dataset.json"
     if not safe or not src.exists():
