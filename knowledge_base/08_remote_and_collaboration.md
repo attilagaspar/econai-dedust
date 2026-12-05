@@ -1,8 +1,9 @@
 # Remote access & multi-user collaboration — plan
 
-**STATUS (2026-12-05): Phase B (multi-user) — plan agreed, step 1 (sign-in, the
-people list, inviting from the People window) built app-side; see the Phase B
-section. Phase C is live on Azure.**
+**STATUS (2026-12-05): Phase B (multi-user) — step 1 (sign-in, the people
+list, adding people from the People window) is live on the Azure instance;
+step 2 (activity log, names in the data) is built; see the Phase B section.
+Phase C is live on Azure.**
 
 **STATUS (2026-07-08): Phase A + A′ app-side work is IMPLEMENTED** (token guard
 middleware + `/api/login` + login page, `_resolve_folder` caging via the
@@ -85,7 +86,10 @@ without the invite part. Inert until `DEDUST_ACCESS_TEAM` and
 `DEDUST_ACCESS_AUD` are set; the Cloudflare Access setup in front of the
 tunnel is the user's step. Rollout he chose: the sign-in is tried on a new
 hostname of the instance while the old hostname stays open with the shared
-token, and the old one is closed only when he says so. Steps 2–4 not built.**
+token, and the old one is closed only when he says so. Step 1 and 1b went
+live on the Azure instance 2026-12-05. Step 2 BUILT 2026-12-05
+(`app/activity.py`, `app/access_policy.py`, `tests/test_activity.py`), not
+yet deployed. Steps 3–4 not built.**
 
 Wanted: colleagues and RAs get personal access, the instance knows who may
 do what, and it records who did what and when (who started the GPU server).
@@ -180,14 +184,43 @@ left, so the instance keeps it itself (`app/access_list.py`).
 - On the proxy side, once: the application's Allow policy includes the rule
   group (selector *Access rule groups*) instead of a list of addresses.
 
-### Step 2 — activity log, names in the data (not built)
+### Step 2 — activity log, names in the data (BUILT 2026-12-05)
 
-One hook in the guard writes a line per changing request: time, caller,
-project, operation, outcome; GPU start and stop included (`vm_events`
-already records them, without a name). A dashboard page for admins. The
-caller is stamped where it matters: `verified_by` on a page's status
-change (also what the P4 audit wants), `by` on a record decision. This is a
-log of operations, not a history of every edit.
+A log of operations, not a history of every edit.
+
+- **One table says what every route is** (`app/access_policy.py`): for each
+  route handler its role class (used by step 3), what the log keeps, and
+  the operation in plain words. A test fails when a route has no row.
+- **The guard hands every finished request to the log**
+  (`server._served` → `activity.record`): caller, project, operation,
+  outcome (HTTP status), duration. The project comes from the path
+  (`/api/project/{name}/…`) or from the folder the handler resolves
+  (`server._folder_gate`, which every folder passes; the data-check routes
+  of `app/validator.py` now go through it too, so they are caged to
+  `projects/` for remote callers like the rest).
+- **What is kept**: an operation (`op`: a batch run, training, a GPU start,
+  a deletion, an export, a change of settings or people) is one line each,
+  refused and failed ones included. The small steps of page work (`edits`:
+  a box, a cell, a status, a record decision, a model call on one cell)
+  are counted in memory and written as one line per person and project
+  for a stretch of work ("page edits ×151 on 12 pages", written after ten
+  quiet minutes, before the same person's next operation, when the log is
+  read, and at a clean stop). Reading is not logged.
+- **Where**: `DEDUST_ACTIVITY_DIR`, one JSON-lines file per month
+  (`activity-YYYY-MM.jsonl`; `/data` in Docker, which the VM's nightly
+  backup copies). Unset = no log (a local single-user instance).
+- **Reading it**: `GET /api/activity` (admins; newest first, filter by
+  person or project) and the **Activity log** window, opened from the
+  People window.
+- **Names in the data**: a page's status change writes `flags.status_by` /
+  `status_at`, and `verified_by` / `verified_at` when the page becomes
+  verified (those stay when the status moves on); a record decision made
+  by a person and a cell's authority set by hand carry `by` in the
+  `authority` mark. The value is the caller's id (e-mail, or `shared-key`);
+  nothing is written for the local caller of a single-user instance.
+- A caller who comes in with the shared token is "shared key" in the log:
+  while a hostname is still open to the token, the log cannot name those
+  people.
 
 ### Step 3 — roles enforced (not built)
 

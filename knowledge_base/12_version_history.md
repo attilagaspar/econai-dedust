@@ -864,3 +864,15 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   Personal sign-in and inviting went live on the Azure instance the same
   day, on a second hostname; the old hostname stays open with the shared
   token until the owner closes it.
+- Dec 5 — **Activity log and names in the data (Phase B step 2).** The
+  instance now records who did what: the guard hands every finished
+  request to `app/activity.py`, which keeps one line per operation (caller,
+  project, operation in plain words, outcome) and counts the small steps of
+  page work into one line per person and project per stretch. A file per
+  month in `DEDUST_ACTIVITY_DIR`; an Activity log window for admins.
+  `app/access_policy.py` is the one table of what every route is (role
+  class for the coming step 3, what the log keeps, the label); a test fails
+  for a route without a row. A status change stamps `status_by` /
+  `verified_by` on the page, a record decision by hand stamps `by`. The
+  data-check (validator) routes now pass the same folder gate as the rest:
+  a remote caller could name any absolute path there before. 7 tests.

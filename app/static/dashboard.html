@@ -411,8 +411,21 @@ header span { color: #888; font-size: 0.85rem; }
     <h3>👤 <span id="pp-me"></span></h3>
     <div id="pp-body"></div>
     <div class="modal-footer">
+      <button id="pp-activity" class="btn btn-secondary" style="display:none;margin-right:auto;" onclick="openActivityModal()" title="Who did what, in which project, and when">Activity log</button>
       <a id="pp-logout" class="btn btn-secondary" style="display:none;text-decoration:none;" href="#">Sign out</a>
       <button class="btn btn-secondary" onclick="closePeopleModal()">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- The activity log (admins) -->
+<div class="modal-bg" id="activity-modal" onclick="if (event.target === this) closeActivityModal()">
+  <div class="modal" style="width:940px;max-width:96vw;">
+    <h3>Activity log</h3>
+    <div id="act-body"></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="_actRender()">Refresh</button>
+      <button class="btn btn-secondary" onclick="closeActivityModal()">Close</button>
     </div>
   </div>
 </div>
@@ -1003,6 +1016,7 @@ async function openPeopleModal() {
   const lo = document.getElementById('pp-logout');
   lo.style.display = _me.logout ? '' : 'none';
   if (_me.logout) lo.href = _me.logout;
+  document.getElementById('pp-activity').style.display = _me.admin ? '' : 'none';
   _ppArmed = null;
   await _ppRender();
 }
@@ -1086,6 +1100,46 @@ async function _ppRemove(email) {
     _ppArmed = null;
     await _ppRender(_ppAfter(r, `${email} removed from the list.`, 'They no longer get in.'));
   } catch (e) { await _ppRender({text: e.message, err: true}); }
+}
+// ── The activity log (admins): who did what, in which project, when ──
+let _actWho = '', _actProject = '';
+function closeActivityModal() { document.getElementById('activity-modal').classList.remove('open'); }
+async function openActivityModal() {
+  document.getElementById('activity-modal').classList.add('open');
+  await _actRender();
+}
+async function _actRender() {
+  const body = document.getElementById('act-body');
+  const q = new URLSearchParams({limit: '300'});
+  if (_actWho) q.set('who', _actWho);
+  if (_actProject) q.set('project', _actProject);
+  let d;
+  try { d = await _notesApi('GET', '/api/activity?' + q.toString()); }
+  catch (e) { body.innerHTML = `<p style="color:#f87171;font-size:0.85rem;">${escHtml(e.message)}</p>`; return; }
+  if (!d.enabled) {
+    body.innerHTML = '<p style="font-size:0.85rem;color:#999;">This instance keeps no activity log.</p>';
+    return;
+  }
+  const inp = 'background:#0d1b35;border:1px solid #1c3566;color:#ddd;border-radius:4px;padding:4px 8px;font-size:0.8rem;';
+  const rows = (d.rows || []).map(r => {
+    const when = r.from && r.from !== r.at ? `${_fmtWhen(r.from)}–${_fmtWhen(r.at).slice(11)}` : _fmtWhen(r.at);
+    const what = escHtml(r.op || '') + (r.count ? ` ×${r.count}` + (r.pages ? ` on ${r.pages} page${r.pages === 1 ? '' : 's'}` : '') : '');
+    const det = r.detail ? Object.entries(r.detail).map(([k, v]) => `${escHtml(k)}: ${escHtml(String(v))}`).join(' · ') : '';
+    const bad = (r.status || 0) >= 400;
+    const who = r.who === 'shared-key' ? 'shared key' : (r.who || '');
+    return `<tr>
+      <td style="white-space:nowrap;color:#889;">${when}</td>
+      <td><a href="#" style="color:#9cf;text-decoration:none;" onclick="_actWho='${escHtml(r.who || '')}'; _actRender(); return false;" title="Only this person">${escHtml(who)}</a></td>
+      <td>${r.project ? `<a href="#" style="color:#9cf;text-decoration:none;" onclick="_actProject='${escHtml(r.project)}'; _actRender(); return false;" title="Only this project">${escHtml(r.project)}</a>` : '<span style="color:#556;">—</span>'}</td>
+      <td>${what}${det ? ` <span style="color:#778;">(${det})</span>` : ''}</td>
+      <td style="white-space:nowrap;color:${bad ? '#f87171' : '#667'};">${bad ? (r.status === 403 ? 'refused' : 'failed') + ' (' + r.status + ')' : 'done'}</td>
+    </tr>`;
+  }).join('');
+  const chip = (label, clear) => `<span style="background:#1c3566;border-radius:10px;padding:2px 8px;font-size:0.78rem;margin-right:6px;">${escHtml(label)} <a href="#" style="color:#9cf;text-decoration:none;" onclick="${clear}; _actRender(); return false;">×</a></span>`;
+  body.innerHTML =
+    `<p style="font-size:0.8rem;color:#888;margin:0 0 8px;">Newest first. One line per operation; the small steps of working on a page are counted into one line per person and project. Click a person or a project to see only theirs.</p>` +
+    ((_actWho || _actProject) ? `<div style="margin:0 0 8px;">${_actWho ? chip(_actWho === 'shared-key' ? 'shared key' : _actWho, "_actWho=''") : ''}${_actProject ? chip(_actProject, "_actProject=''") : ''}</div>` : '') +
+    `<div style="max-height:60vh;overflow:auto;"><table class="people-table"><tr><th>When</th><th>Who</th><th>Project</th><th>What</th><th>Result</th></tr>${rows || '<tr><td colspan="5" style="color:#667;">Nothing yet.</td></tr>'}</table></div>`;
 }
 async function _ppSync() {
   try { const r = await _notesApi('POST', '/api/people/sync'); await _ppRender(_ppAfter(r, '', 'Synced with the sign-in page.')); }

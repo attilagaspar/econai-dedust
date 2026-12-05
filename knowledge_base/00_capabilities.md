@@ -745,8 +745,17 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   keeps the proxy's allow list itself (one Access rule group, rewritten
   from the people list at every change; `app/access_list.py`), so adding,
   blocking and removing a person there is all it takes.
-- Phase B steps 2–4 (activity log and names in the data, roles, the page
-  warning) are planned, not built: [08](08_remote_and_collaboration.md).
+- **Activity log (Phase B step 2)**: who did what, in which project, when
+  and how it ended — one line per operation (batch runs, training, GPU
+  start and stop, deletions, exports, settings, people), page work counted
+  into one line per person and project per stretch; a file per month in
+  `DEDUST_ACTIVITY_DIR`; an **Activity log** window for admins (from the
+  People window), `GET /api/activity`. **Names in the data**: a status
+  change stamps `flags.status_by` / `verified_by`, a record decision by
+  hand stamps `by`. What every route is lives in one table,
+  `app/access_policy.py`.
+- Phase B steps 3–4 (roles, the page warning) are planned, not built:
+  [08](08_remote_and_collaboration.md).
 
 ## 14. CLI (`econai.py`)
 

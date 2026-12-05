@@ -57,6 +57,14 @@ def current() -> dict:
     return _USER.get()
 
 
+def stamp() -> Optional[str]:
+    """The caller's id for writing into data (who verified this page, who
+    decided this record). None for the local caller: a single-user instance
+    has nobody to name."""
+    u = _USER.get()
+    return None if u.get("via") == "local" else u.get("id")
+
+
 def set_current(user: dict):
     return _USER.set(user)
 

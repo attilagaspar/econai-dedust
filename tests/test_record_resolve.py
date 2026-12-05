@@ -526,3 +526,17 @@ def test_founded_after_the_candidate_was_seen_is_flagged_not_vetoed(client, proj
     assert rr.founded_after_seen({"founded": 1879}, {"slices": [{"as_of": 1877}, {"as_of": 1882}]}) is True
     assert rr.founded_after_seen({"founded": 1870}, {"slices": [{"as_of": 1877}]}) is False
     assert rr.founded_after_seen({}, {"slices": [{"as_of": 1877}]}) is None
+
+
+def test_a_decision_by_hand_carries_who_made_it(project, auth_dir, monkeypatch):
+    """Phase B step 2: behind the guard a record decision made by a person
+    is stamped with the caller (here the shared key); an automatic one is not."""
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("ECONAI_TOKEN", "tok")
+    c = TestClient(srv.app)
+    h = {"Authorization": "Bearer tok"}
+    r = c.post(f"/api/project/{project}/records/resolve", headers=h, json={"gid": 2, "outcome": "new"})
+    assert r.status_code == 200 and r.json()["mark"]["by"] == "shared-key"
+    r = c.post(f"/api/project/{project}/records/resolve", headers=h,
+               json={"gid": 1, "outcome": "same", "entity_id": "F000001", "source": "auto"})
+    assert r.status_code == 200 and "by" not in r.json()["mark"]

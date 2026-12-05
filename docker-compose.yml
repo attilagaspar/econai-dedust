@@ -36,6 +36,9 @@ services:
       DEDUST_ACCESS_ACCOUNT: ${DEDUST_ACCESS_ACCOUNT:-}
       DEDUST_ACCESS_API_TOKEN: ${DEDUST_ACCESS_API_TOKEN:-}
       DEDUST_ACCESS_GROUP: ${DEDUST_ACCESS_GROUP:-}
+      # The activity log (who did what, in which project, when): one file per
+      # month on the data volume. Unset = no log is kept.
+      DEDUST_ACTIVITY_DIR: /data
       # LLM keys — pass through whichever the host has set.
       # EU pair (azure: models, live) + US pair (azure_us: models, batch).
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

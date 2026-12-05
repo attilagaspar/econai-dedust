@@ -151,6 +151,9 @@ import contextvars
 import secrets as _secrets
 from app import identity as _identity
 from app import access_list as _access_list
+from app import access_policy as _policy
+from app import activity as _activity
+from starlette.routing import Match as _RouteMatch
 
 _REMOTE_REQ = contextvars.ContextVar("econai_remote_request", default=False)
 PROJECTS_ROOT = (Path(__file__).parent.parent / "projects").resolve()
@@ -168,15 +171,62 @@ def _req_token(request) -> str:
             or request.query_params.get("token") or "")
 
 
+def _route_of(scope) -> tuple:
+    """The route this request will be given to, and its path parameters."""
+    for r in app.router.routes:
+        if getattr(r, "endpoint", None) is None:
+            continue
+        try:
+            m, child = r.matches(scope)
+        except Exception:
+            continue
+        if m == _RouteMatch.FULL:
+            return r, (child.get("path_params") or {})
+    return None, {}
+
+
+async def _served(request, call_next, user: dict):
+    """Run a request the guard has let through as `user`, and hand it to the
+    activity log when it is done (app/activity.py; what is kept is the
+    route's row in app/access_policy.py)."""
+    if request.url.path.startswith("/static/"):
+        return await call_next(request)
+    route, params = _route_of(request.scope)
+    if route is None:
+        return await call_next(request)
+    fn = getattr(route.endpoint, "__name__", "")
+    _role, kind, label = _policy.of(fn, request.method)
+    info = {"fn": fn}
+    if route.path.startswith("/api/project/{name}"):
+        info["project"] = params.get("name")
+    tok = _activity.begin(info)
+    t0, status = time.time(), 500
+    try:
+        resp = await call_next(request)
+        status = resp.status_code
+        return resp
+    finally:
+        _activity.end(tok)
+        if kind:
+            try:
+                detail = dict(info.get("detail") or {})
+                detail.update({k: v for k, v in params.items() if k != "name"})
+                _activity.record(user, kind, label, info.get("project"), status,
+                                 ms=int((time.time() - t0) * 1000),
+                                 page=request.query_params.get("stem"), detail=detail or None)
+            except Exception:
+                pass                              # the log never breaks a request
+
+
 @app.middleware("http")
 async def _remote_guard(request, call_next):
     token = os.environ.get("ECONAI_TOKEN")
     signin = _identity.enabled()
     if not token and not signin:
-        return await call_next(request)          # guard disabled — legacy behavior
+        return await _served(request, call_next, _identity.LOCAL)   # guard disabled — legacy behavior
     host = request.client.host if request.client else ""
     if host in ("127.0.0.1", "::1"):
-        return await call_next(request)          # local stays unrestricted
+        return await _served(request, call_next, _identity.LOCAL)   # local stays unrestricted
     path = request.url.path
     if path in _AUTH_EXEMPT:
         return await call_next(request)
@@ -197,7 +247,7 @@ async def _remote_guard(request, call_next):
         tok = _REMOTE_REQ.set(True)              # authorized remote → caged folders
         utok = _identity.set_current(user)
         try:
-            return await call_next(request)
+            return await _served(request, call_next, user)
         finally:
             _identity.reset_current(utok)
             _REMOTE_REQ.reset(tok)
@@ -300,6 +350,16 @@ def api_people_remove(email: str):
     return {"ok": _identity.remove_person(email), "door": _access_list.sync()}
 
 
+@app.get("/api/activity")
+def api_activity(limit: int = Query(200, ge=1, le=2000), who: Optional[str] = Query(None),
+                 project: Optional[str] = Query(None)):
+    """The activity log, newest first (admins): who did what, in which
+    project, when, and how it ended. `enabled` is false on an instance that
+    keeps no log (DEDUST_ACTIVITY_DIR unset)."""
+    _require_admin()
+    return {"enabled": _activity.enabled(), "rows": _activity.read(limit, who or None, project or None)}
+
+
 @app.post("/api/people/sync")
 def api_people_sync():
     """Send the whole allow list to the sign-in side again (after a failed
@@ -372,13 +432,20 @@ app.mount("/static", _NoCacheStaticFiles(directory=str(STATIC_DIR)), name="stati
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _resolve_folder(folder: str) -> Path:
-    """Resolve a folder path that may be absolute or relative to cwd.
-    Authorized REMOTE requests (see _remote_guard) are caged to the repo's
-    projects/ root — locally the historic any-path behavior is unchanged."""
-    p = Path(folder)
-    if not p.is_absolute():
-        p = Path.cwd() / p
+def _project_of(p: Path) -> Optional[str]:
+    """The project a folder belongs to: the first folder under projects/,
+    or, for a folder elsewhere (local use), the one that holds annotations/."""
+    try:
+        parts = p.resolve().relative_to(PROJECTS_ROOT).parts
+        return parts[0] if parts else None
+    except (ValueError, OSError):
+        return p.parent.name if p.name == "annotations" else p.name
+
+
+def _folder_gate(p: Path) -> Path:
+    """Every folder a request names passes here: authorized REMOTE requests
+    (see _remote_guard) are caged to the repo's projects/ root, and the
+    project is written down for the activity log."""
     if _REMOTE_REQ.get():
         try:
             rp = p.resolve()
@@ -387,6 +454,18 @@ def _resolve_folder(folder: str) -> Path:
             raise HTTPException(status_code=403,
                 detail="Remote sessions may only access folders under projects/")
         p = rp
+    _activity.note_project(_project_of(p))
+    return p
+
+
+def _resolve_folder(folder: str) -> Path:
+    """Resolve a folder path that may be absolute or relative to cwd.
+    Authorized REMOTE requests (see _remote_guard) are caged to the repo's
+    projects/ root — locally the historic any-path behavior is unchanged."""
+    p = Path(folder)
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    p = _folder_gate(p)
     if not p.exists():
         raise HTTPException(status_code=404, detail=f"Folder not found: {p}")
     if not p.is_dir():
@@ -4138,6 +4217,8 @@ def api_bulk_set_status(folder: str = Query(...), body: BulkStatusBody = ...):
                 excluded += 1
                 continue
             data.setdefault("flags", {})["status"] = body.status
+            if cur != body.status:
+                _stamp_status(data["flags"])
             _write_json(jf, data)
         if cur != body.status:
             from app import training_meta
@@ -7127,12 +7208,28 @@ def api_shape_authority(folder: str = Query(...), stem: str = Query(...),
         "source":        body.source or "human",
         "ts":            _dt.datetime.utcnow().isoformat() + "Z",
     }
+    if (body.source or "human") == "human" and _identity.stamp():
+        shape["authority"]["by"] = _identity.stamp()
     _write_json(jf, data)
     return {"ok": True, "authority": shape["authority"]}
 
 
 class PageFlagsUpdate(BaseModel):
     flags: dict
+
+
+def _stamp_status(flags: dict) -> None:
+    """A page's status has just changed: write down who did it and when
+    (`status_by`, `status_at`; `verified_by`, `verified_at` when the page
+    became verified, and those stay when the status moves on). Nothing is
+    written for the local caller of a single-user instance."""
+    who = _identity.stamp()
+    if not who:
+        return
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    flags["status_by"], flags["status_at"] = who, at
+    if flags.get("status") == "verified":
+        flags["verified_by"], flags["verified_at"] = who, at
 
 
 @app.patch("/api/page/flags")
@@ -7148,6 +7245,8 @@ def api_page_flags(folder: str = Query(...), stem: str = Query(...),
     flags = data.get("flags") or {}
     old_status = flags.get("status") or "predicted"
     flags.update(body.flags or {})
+    if "status" in (body.flags or {}) and flags.get("status") != old_status:
+        _stamp_status(flags)
     data["flags"] = flags
     _write_json(jf, data)
     # correction telemetry (P10.6): predicted → corrected/verified gets diffed
@@ -10795,6 +10894,8 @@ def _apply_resolution(name: str, rec: dict, by_stem: dict, ann: Path, fname: str
         raise HTTPException(status_code=400, detail="outcome must be same | new | successor | clear")
 
     m = _rr.mark(ent, outcome, source, score, fname, gid, ts, edge)
+    if source == "human" and _identity.stamp():
+        m["by"] = _identity.stamp()                # who decided this record
     if not _merge_shape_fields(jf, head["idx"], {"authority": m}):
         raise HTTPException(status_code=500, detail="could not write the head fragment")
     return {"gid": gid, "outcome": outcome, "entity": {"id": ent.get("id"), "name": ent.get("name")},

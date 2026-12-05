@@ -35,12 +35,13 @@ PROJECTS_DIR = Path(__file__).parent.parent / "projects"
 
 
 def _resolve_folder(folder: str) -> Path:
+    from app import server as _server      # late: server imports this module
     p = Path(folder)
     if p.is_absolute() and p.exists():
-        return p
+        return _server._folder_gate(p)     # remote requests: projects/ only
     candidate = PROJECTS_DIR / folder
     if candidate.exists():
-        return candidate
+        return _server._folder_gate(candidate)
     raise HTTPException(status_code=404, detail=f"Folder not found: {folder}")
 
 
