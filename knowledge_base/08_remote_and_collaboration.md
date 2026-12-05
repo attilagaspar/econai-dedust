@@ -178,7 +178,7 @@ left, so the instance keeps it itself (`app/access_list.py`).
   instance on the same account sets its own). Unset = the proxy's list is
   kept by hand, as in step 1.
 - On the proxy side, once: the application's Allow policy includes the rule
-  group (selector *Rule groups*) instead of a list of addresses.
+  group (selector *Access rule groups*) instead of a list of addresses.
 
 ### Step 2 — activity log, names in the data (not built)
 

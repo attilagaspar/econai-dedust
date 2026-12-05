@@ -1035,12 +1035,12 @@ async function _ppRender(msg) {
   // where this instance keeps the sign-in side's allow list, the people list IS the guest list
   const doorLine = !door.configured ? '' :
     door.ok === true
-      ? `<div style="font-size:0.78rem;color:#7c8;margin:0 0 10px;">✓ Sign-in list up to date · ${door.count} address${door.count === 1 ? '' : 'es'} · ${_fmtWhen(door.at)}</div>`
+      ? `<div style="font-size:0.78rem;color:#7c8;margin:0 0 10px;">✓ Synced with the sign-in page · ${door.count} address${door.count === 1 ? '' : 'es'} · ${_fmtWhen(door.at)}</div>`
     : door.ok === false
-      ? `<div style="font-size:0.8rem;color:#f87171;margin:0 0 10px;">The sign-in list was not updated: ${escHtml(door.error || 'unknown error')}
+      ? `<div style="font-size:0.8rem;color:#f87171;margin:0 0 10px;">Not synced with the sign-in page: ${escHtml(door.error || 'unknown error')}
            <button class="btn btn-secondary" style="padding:2px 8px;margin-left:6px;" onclick="_ppSync()">Try again</button></div>`
-      : `<div style="font-size:0.8rem;color:#f0c040;margin:0 0 10px;">The sign-in list has not been sent since the server started.
-           <button class="btn btn-secondary" style="padding:2px 8px;margin-left:6px;" onclick="_ppSync()">Send now</button></div>`;
+      : `<div style="font-size:0.8rem;color:#f0c040;margin:0 0 10px;">Not synced with the sign-in page since the server started.
+           <button class="btn btn-secondary" style="padding:2px 8px;margin-left:6px;" onclick="_ppSync()">Sync now</button></div>`;
   const inp = 'background:#0d1b35;border:1px solid #1c3566;color:#ddd;border-radius:4px;padding:5px 8px;font-size:0.8rem;';
   body.innerHTML =
     (d.signin ? '' : '<p style="font-size:0.8rem;color:#f0c040;margin:0 0 10px;">Personal sign-in is not set up on this instance yet: everyone comes in with the shared key, so nobody appears here by name.</p>') +
@@ -1060,7 +1060,7 @@ async function _ppRender(msg) {
 function _ppAfter(r, saved, andDoor) {
   const door = (r && r.door) || {};
   if (!door.configured) return {text: saved};
-  if (door.ok === false) return {text: `${saved} The sign-in list was not updated: ${door.error || 'unknown error'}`, err: true};
+  if (door.ok === false) return {text: `${saved} Not synced with the sign-in page: ${door.error || 'unknown error'}`, err: true};
   return {text: saved + (andDoor ? ' ' + andDoor : '')};
 }
 async function _ppSet(email, patch) {
@@ -1088,7 +1088,7 @@ async function _ppRemove(email) {
   } catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 async function _ppSync() {
-  try { const r = await _notesApi('POST', '/api/people/sync'); await _ppRender(_ppAfter(r, '', 'Sign-in list sent.')); }
+  try { const r = await _notesApi('POST', '/api/people/sync'); await _ppRender(_ppAfter(r, '', 'Synced with the sign-in page.')); }
   catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 // ── Notes: topics (sidebar) and a board of timestamped post-its (detail) ──

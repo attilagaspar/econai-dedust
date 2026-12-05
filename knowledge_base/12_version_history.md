@@ -856,3 +856,9 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   cannot. A failed update leaves the change in place and is shown with Try
   again (`POST /api/people/sync`). Off until `DEDUST_ACCESS_ACCOUNT` and
   `DEDUST_ACCESS_API_TOKEN` are set. 4 tests.
+- Dec 5 — People window wording: the state of the sign-in side's allow list
+  reads "Synced with the sign-in page" / "Not synced" (button **Sync now**)
+  instead of "sent", which the first admin to use it did not understand.
+  Personal sign-in and inviting went live on the Azure instance the same
+  day, on a second hostname; the old hostname stays open with the shared
+  token until the owner closes it.
