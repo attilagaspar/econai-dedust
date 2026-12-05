@@ -901,3 +901,11 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   the server's memory (dropped after 75 s of silence), not in the page file
   as first planned. A caller who may only view is not listed. 4 tests
   (`tests/test_presence.py`).
+- Dec 5 — **Project assignment.** A project is assigned to people on the
+  instance's list: `assigned_to` in its config, set by a manager under the
+  project's title (`GET` / `PUT /api/project/{name}/assigned`), shown as a
+  tag "👤 Name" in the project list that filters like any tag. A newly
+  assigned person with less than edit in the project gets edit; a rename
+  and a clone keep the assignment. This replaces the page-level
+  "📌 Assigned to X" chip of step 4, which is removed together with the
+  manage check on `flags.assignee`. 4 tests (`tests/test_assignment.py`).

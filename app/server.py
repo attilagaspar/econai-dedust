@@ -5196,12 +5196,15 @@ def api_notes_delete(tid: str, nid: str):
 
 @app.get("/api/projects")
 def api_list_projects():
-    """Every project, each with the caller's `role` in it. A project the
-    caller may not open (role "none") is still listed."""
+    """Every project, each with the caller's `role` in it and the names of
+    the people it is `assigned` to. A project the caller may not open (role
+    "none") is still listed."""
     u = _identity.current()
     out = list_projects()
+    people = _identity.people_names()
     for p in out:
         p["role"] = _identity.role_of(u, p["name"])
+        p["assigned"] = [people[e]["name"] for e in p.pop("assigned_to", []) if e in people]
     return {"projects": out}
 
 
@@ -5420,6 +5423,82 @@ def api_update_config(name: str, body: ConfigUpdate):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+# ── Who a project is assigned to ─────────────────────────────────────────────
+# `assigned_to` in the project's config.json: the e-mails of people on this
+# instance's list whose work the project is. Shown as a tag in the project
+# list. A label, not a right — but assigning a person who has less than edit
+# in the project gives them edit there (taking the assignment away leaves
+# the role as it is).
+
+def _assigned_view(cfg: dict, people: Optional[dict] = None) -> list:
+    """The assigned people who are still on the people list."""
+    people = _identity.people_names() if people is None else people
+    return [{"id": e, "name": people[e]["name"]} for e in (cfg.get("assigned_to") or []) if e in people]
+
+
+def _assigned_get_edit(project: str, emails) -> list:
+    """Whoever of `emails` has less than edit in `project` gets edit.
+    Returns those whose role was raised."""
+    raised = []
+    for e in emails:
+        if _identity.ROLES.index(_identity.role_of_email(e, project)) < _identity.ROLES.index("edit"):
+            _identity.set_role(e, project, "edit")
+            raised.append(e)
+    return raised
+
+
+class AssignBody(BaseModel):
+    people: list                       # e-mails; [] = assigned to nobody
+
+
+@app.get("/api/project/{name}/assigned")
+def api_project_assigned(name: str):
+    """Who the project is assigned to. A manager of the project also gets
+    `people`: everyone on the list who can be assigned."""
+    try:
+        cfg = load_config(name)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    people = _identity.people_names()
+    out = {"assigned": _assigned_view(cfg, people)}
+    if _identity.may(_identity.current(), name, "manage"):
+        out["people"] = sorted(({"id": e, "name": p["name"]} for e, p in people.items() if not p["blocked"]),
+                               key=lambda x: (x["name"].lower(), x["id"]))
+    return out
+
+
+@app.put("/api/project/{name}/assigned")
+def api_project_assign(name: str, body: AssignBody):
+    """Set who the project is assigned to (the whole list is replaced).
+    A newly assigned person with less than edit in the project gets edit."""
+    try:
+        cfg = load_config(name)
+        pdir = project_dir(name)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    people = _identity.people_names()
+    before = [e for e in (cfg.get("assigned_to") or []) if e in people]
+    want = []
+    for e in body.people or []:
+        e = str(e).strip().lower()
+        if not e or e in want:
+            continue
+        if e not in people:
+            raise HTTPException(status_code=400, detail=f"{e} is not on this instance's people list")
+        if people[e]["blocked"] and e not in before:
+            raise HTTPException(status_code=400, detail=f"{people[e]['name']} is blocked and cannot be assigned")
+        want.append(e)
+    if want:
+        cfg["assigned_to"] = want
+    else:
+        cfg.pop("assigned_to", None)
+    _write_json(pdir / "config.json", cfg)
+    raised = _assigned_get_edit(name, [e for e in want if e not in before])
+    _activity.note(assigned=want, gave_edit=raised or None)
+    return {"ok": True, "assigned": _assigned_view(cfg, people),
+            "gave_edit": [people[e]["name"] for e in raised]}
+
+
 class NewProject(BaseModel):
     name:   str
     type:   str = "A"
@@ -5544,6 +5623,9 @@ def api_clone_project(name: str, body: CloneProject):
         _require_any("manage")                        # a clone is a new project
         pdir = clone_project(name, body.new_name)
         _made_project(pdir.name)
+        people = _identity.people_names()             # the copy keeps the assignment
+        _assigned_get_edit(pdir.name, [e for e in (load_config(pdir.name).get("assigned_to") or [])
+                                       if e in people and not people[e]["blocked"]])
         return {"ok": True, "path": str(pdir)}
     except (FileNotFoundError, FileExistsError) as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -7438,8 +7520,6 @@ def api_page_flags(folder: str = Query(...), stem: str = Query(...),
     data = json.loads(jf.read_text(encoding="utf-8"))
     flags = data.get("flags") or {}
     old_status = flags.get("status") or "predicted"
-    if "assignee" in (body.flags or {}) and body.flags["assignee"] != flags.get("assignee"):
-        _require(_project_of(d), "manage")            # who works on a page is the manager's call
     flags.update(body.flags or {})
     if "status" in (body.flags or {}) and flags.get("status") != old_status:
         _stamp_status(flags)

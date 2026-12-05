@@ -49,7 +49,7 @@ def test_what_each_role_may_do(signin, keys, proj):
 
     def read():    return signin.get("/api/pages", params={"folder": ann}, headers=anna)
     def edit():    return signin.patch("/api/page/flags", params=q, headers=anna, json={"flags": {"note": "x"}})
-    def assign():  return signin.patch("/api/page/flags", params=q, headers=anna, json={"flags": {"assignee": "bela"}})
+    def assign():  return signin.put(f"/api/project/{name}/assigned", headers=anna, json={"people": []})
     def bulk():    return signin.post("/api/pages/status", params={"folder": ann}, headers=anna,
                                       json={"stems": ["p1"], "status": "corrected"})
     def settings(): return signin.get(f"/api/project/{name}", headers=anna)

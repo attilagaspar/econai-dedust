@@ -764,11 +764,15 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   it. Screens hide the main controls a person may not use
   (`static/js/roles.js`, `data-needs`).
 - **Page warning (Phase B step 4)**: the editor shows "⚠ Also open: X"
-  when another person or another window has the same page open, and
-  "📌 Assigned to X" on a page assigned to somebody else. A warning only;
+  when another person or another window has the same page open. A warning only;
   who-has-what-open is kept in the server's memory by a heartbeat
   (`GET /api/page/presence`, `static/js/presence.js`), nothing is written
   into the page file. Plan and details: [08](08_remote_and_collaboration.md).
+- **Project assignment**: a manager of a project assigns it to people on
+  the instance's list (under the project's title in the dashboard;
+  `assigned_to` in the project's config). Each shows as a tag "👤 Name" in
+  the project list; clicking the tag shows only that person's projects.
+  Assigning a person who has less than edit in the project gives them edit.
 
 ## 14. CLI (`econai.py`)
 

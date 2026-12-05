@@ -2,7 +2,8 @@
 
 **STATUS (2026-12-05): Phase B (multi-user) — step 1 (sign-in, the people
 list, adding people from the People window) is live on the Azure instance;
-step 2 (activity log, names in the data) is built; see the Phase B section.
+steps 2–4 (activity log, roles, page warning) and project assignment are
+built and not deployed; see the Phase B section.
 Phase C is live on Azure.**
 
 **STATUS (2026-07-08): Phase A + A′ app-side work is IMPLEMENTED** (token guard
@@ -92,7 +93,9 @@ live on the Azure instance 2026-12-05. Step 2 BUILT 2026-12-05
 step 3 BUILT 2026-12-05 (roles: `app/identity.py`, the guard,
 `app/static/js/roles.js`, `tests/test_roles.py`) and step 4 BUILT
 2026-12-05 (page warning: `api_page_presence`, `static/js/presence.js`,
-`tests/test_presence.py`); steps 2–4 are not deployed yet.**
+`tests/test_presence.py`); project assignment BUILT 2026-12-05
+(`api_project_assign`, `tests/test_assignment.py`). Steps 2–4 and the
+assignment are not deployed yet.**
 
 Wanted: colleagues and RAs get personal access, the instance knows who may
 do what, and it records who did what and when (who started the GPU server).
@@ -118,7 +121,7 @@ Decisions (Attila, 2026-12-04):
   or page); *manage* = whole-project operations, settings and anything that
   costs money (labels, schemas, declarations, adding and deleting pages,
   batch runs, resolve run and its undo, training and inference, starting
-  the GPU server, assigning pages); *admin* (instance) = people, GPU server
+  the GPU server, assigning the project to people); *admin* (instance) = people, GPU server
   profiles, deleting a project, clearing storage.
 - A manager of a project may merge entities and undo a resolve run. (An
   authority file belongs to no single project: a merge is open to whoever
@@ -256,7 +259,7 @@ A log of operations, not a history of every edit.
   outcome.
 - **Second projects.** Copying a schema or a dataset declaration from
   another project, and inference / fine-tuning from another project's
-  model, need `view` there. Setting `flags.assignee` needs `manage`. The
+  model, need `view` there. The
   trash and `projects/` itself are admin-only as folders.
 - **Who makes a project manages it** (new, clone, inbox import with
   create); a rename moves everybody's role along.
@@ -293,12 +296,33 @@ in its top bar. An entry that is quiet for 75 s is dropped.
   themself. The same person in a second window counts ("you, in another
   window"); so do two windows on the shared key or on a local instance,
   where people cannot be told apart.
-- **Assignee.** A page whose `flags.assignee` names somebody else shows
-  "📌 Assigned to X" (compared with the caller's e-mail and name; not
-  shown to the local caller). Nothing in the app sets an assignee yet
-  beyond the flags endpoint (which needs `manage` for it).
 - Only the page editor does this; the data-check and review pages do not.
 - No real-time co-editing.
+
+### Project assignment (BUILT 2026-12-05)
+
+Whose work a project is. Asked for by Attila in place of the page-level
+"Assigned to X" chip first built in step 4 (that chip and the `manage`
+check on `flags.assignee` are gone; the old page field is unused).
+
+- **Stored** in the project's `config.json` as `assigned_to`: the e-mails
+  of people on the instance's list, any number. A rename keeps it (it is in
+  the folder); a clone keeps it too.
+- **Set** by a manager of the project or an admin, under the project's
+  title in the dashboard: `GET /api/project/{name}/assigned` (view; a
+  manager also gets `people`, everyone who can be assigned) and
+  `PUT /api/project/{name}/assigned` `{people: [e-mails]}` (manage; the
+  whole list is replaced; logged as "assignment changed"). Only people on
+  the list, and nobody who is blocked.
+- **Gives edit.** A newly assigned person with less than edit in the
+  project gets `edit` there (his decision, 2026-12-05). Taking the
+  assignment away leaves the role as it is. A clone gives the assigned
+  edit in the copy.
+- **Shown** as a tag "👤 Name" on the project's row in the project list
+  (`/api/projects` carries `assigned`: names, not addresses); clicking it
+  filters the list to that person's projects, like any tag. A person taken
+  off the people list is no longer shown.
+- An instance with no people list (a local one) shows nothing of this.
 
 ## Phase C — move off the home PC (optional, ~1–2 sessions)
 

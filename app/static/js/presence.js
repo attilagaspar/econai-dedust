@@ -1,8 +1,8 @@
 // Who else has this page open (knowledge_base/08, Phase B step 4).
 //
 // A warning, never a block: two people saving the same page can overwrite
-// each other's work, so the editor says when the page is open elsewhere and
-// when it is assigned to somebody else. The server keeps who-has-what-open
+// each other's work, so the editor says when the page is open elsewhere.
+// The server keeps who-has-what-open
 // in memory (GET /api/page/presence, a heartbeat every 25 s; an entry that
 // goes quiet for 75 s is dropped). Nothing is written into the page file.
 (function () {
@@ -40,16 +40,6 @@
       '\n\nTwo windows saving the same page can overwrite each other\'s work. Nothing is blocked: agree who works on it.';
     el.style.display = '';
   }
-  function renderAssignee() {
-    const el = chip('assignee-chip', 2);
-    const a = String((typeof pageData !== 'undefined' && pageData && pageData.flags && pageData.flags.assignee) || '').trim();
-    const me = (window.DedustRoles && DedustRoles.me) || null;
-    const mine = !a || !me || me.via === 'local' || [me.id, me.name].some(x => x && String(x).toLowerCase() === a.toLowerCase());
-    if (mine) { el.style.display = 'none'; return; }
-    el.textContent = '📌 Assigned to ' + a;
-    el.title = 'This page is assigned to somebody else. Nothing is blocked: check with them before you change it.';
-    el.style.display = '';
-  }
   async function beat() {
     const c = cur;
     if (!c) return;
@@ -65,7 +55,6 @@
     if (typeof pages === 'undefined' || !pages[pageIdx]) return;
     cur = {folder, stem: pages[pageIdx].stem};
     renderOthers([]);
-    renderAssignee();
     beat();
     clearInterval(timer);
     timer = setInterval(() => { if (!document.hidden) beat(); }, BEAT_MS);

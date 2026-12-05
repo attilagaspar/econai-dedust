@@ -305,6 +305,7 @@ def list_projects() -> list[dict]:
                 "pages": n_pages,
                 "updated": state.get("updated", ""),
                 "tags": cfg.get("tags") or [],
+                "assigned_to": cfg.get("assigned_to") or [],
                 "auto_tags": auto,
                 "auto_tags_pending": auto_pending,     # the pages' first scan is still running
                 "record_authority": cfg.get("record_authority"),

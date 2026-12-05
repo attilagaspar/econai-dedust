@@ -129,6 +129,8 @@ TABLE: dict = {
     "api_labels_edit":              (M, OP, "labels changed"),
     "api_update_config":            (M, OP, "project settings changed"),
     "api_rename_project":           (M, OP, "project renamed"),
+    "api_project_assigned":         (V, None, ""),
+    "api_project_assign":           (M, OP, "assignment changed"),
     "api_clone_project":            (M, OP, "project cloned"),
     "api_advance":                  (M, OP, "project stage advanced"),
     "api_set_stage":                (M, OP, "project stage set"),

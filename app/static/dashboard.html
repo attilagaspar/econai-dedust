@@ -150,6 +150,10 @@ header span { color: #888; font-size: 0.85rem; }
 .tag-chip.auto.t-has-model { color: #8ab4f8; border-color: #2b5aa8; }
 .tag-chip.auto:hover { background: #16213e; }
 .tag-chip.auto.on { background: #e94560; color: #fff; border-color: #e94560; border-style: solid; }
+/* who the project is assigned to */
+.tag-chip.who { background: #3a2f0b; color: #fcd34d; border-color: #a16207; }
+.tag-chip.who:hover { background: #57460f; color: #fff; }
+.tag-chip.who.on { background: #e94560; color: #fff; border-color: #e94560; }
 .tag-filter-bar {
   padding: 8px 16px; border-bottom: 1px solid #0f3460; font-size: 0.75rem; color: #888;
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
@@ -953,14 +957,19 @@ function _autoTagsFollowUp() {
 }
 // A project's tags for filtering: the user's own plus the auto-tags
 // (all-verified, has-model — computed by the server from the project folder).
-function projectTagNames(p) { return [...(p.auto_tags || []).map(t => t.tag), ...(p.tags || [])]; }
+function _whoTag(name) { return '👤 ' + name; }       // the tag of a person a project is assigned to
+function projectTagNames(p) { return [...(p.assigned || []).map(_whoTag), ...(p.auto_tags || []).map(t => t.tag), ...(p.tags || [])]; }
 function projectRowHtml(p) {
   const active = activeProj && activeProj.name === p.name ? 'active' : '';
   const auto = (p.auto_tags || []).map(t =>
     `<span class="tag-chip auto t-${escHtml(t.tag)} ${t.tag === tagFilter ? 'on' : ''}" data-tag="${escHtml(t.tag)}"
            onclick="event.stopPropagation();setTagFilter(this.dataset.tag)"
            title="${escHtml(t.title || '')}${t.tag === tagFilter ? ' — click to show all projects' : ' — click to show only such projects'}">${escHtml(t.tag)}</span>`).join('');
-  const tags = auto + (p.tags || []).map(t =>
+  const who = (p.assigned || []).map(_whoTag).map(t =>
+    `<span class="tag-chip who ${t === tagFilter ? 'on' : ''}" data-tag="${escHtml(t)}"
+           onclick="event.stopPropagation();setTagFilter(this.dataset.tag)"
+           title="This project is assigned to this person — ${t === tagFilter ? 'click to show all projects' : 'click to show only their projects'}">${escHtml(t)}</span>`).join('');
+  const tags = who + auto + (p.tags || []).map(t =>
     `<span class="tag-chip ${t === tagFilter ? 'on' : ''}" data-tag="${escHtml(t)}"
            onclick="event.stopPropagation();setTagFilter(this.dataset.tag)"
            title="${t === tagFilter ? 'click to show all projects' : 'click to show only projects tagged ' + escHtml(t)}">${escHtml(t)}</span>`).join('');
@@ -1796,6 +1805,7 @@ async function selectProject(name) {
   renderDetail();
   renderLabelChips();
   renderTagChips();
+  loadAssigned();
   // GPU profile dropdown: populate, and show the profile's settings if used
   await loadGpuProfiles();
   renderGpuProfileDropdown();
@@ -2200,6 +2210,8 @@ function renderDetail() {
               title="Open the annotation editor on this project">📝 Open Editor</button>
     </h2>
     <div class="subtitle">Type ${cfg.type} &nbsp;·&nbsp; ${cfg.type === 'A' ? 'Tables' : 'Structured text'} &nbsp;·&nbsp; ${stats.json} pages (${stats.images} images)</div>
+    <!-- Who the project is assigned to (filled by renderAssigned) -->
+    <div id="assigned-row" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;margin:-8px 0 14px;font-size:0.82rem;color:#999;"></div>
 
     <!-- Notes: free text, autosaved while typing -->
     <div class="card">
@@ -2887,6 +2899,67 @@ async function saveNotes() {
     _setNotesState('not saved — ' + errMsg(data), '#e94560');
   }
 }
+
+// ============================================================
+// Assigned to (config.assigned_to) — whose work the project is. Set by a
+// manager of the project; shown under the title and as a tag in the list.
+// ============================================================
+async function loadAssigned() {
+  const name = activeProj && activeProj.name;
+  if (!name) return;
+  try {
+    const r = await fetch(`/api/project/${encodeURIComponent(name)}/assigned`);
+    if (!r.ok) return;
+    const d = await r.json();
+    if (!activeProj || activeProj.name !== name) return;     // user moved on
+    activeProj.assigned = d;
+    renderAssigned();
+  } catch (e) { /* the row stays hidden */ }
+}
+
+function renderAssigned() {
+  const el = document.getElementById('assigned-row');
+  if (!el || !activeProj) return;
+  const a = activeProj.assigned;
+  const canSet = !!(a && a.people);                          // the server sends the list to managers only
+  if (!a || (!a.assigned.length && !(canSet && a.people.length))) { el.style.display = 'none'; return; }
+  const chips = a.assigned.map(p =>
+    `<span class="tag-chip who" style="cursor:default;font-size:0.78rem;padding:2px 10px;" title="${escHtml(p.id)}">👤 ${escHtml(p.name)}${canSet
+      ? `<span data-id="${escHtml(p.id)}" onclick="assignRemove(this.dataset.id)" style="cursor:pointer;color:#f87171;margin-left:6px;"
+               title="no longer assigned — their access to the project stays as it is">✕</span>` : ''}</span>`).join('');
+  const free = canSet ? a.people.filter(p => !a.assigned.some(q => q.id === p.id)) : [];
+  const sel = free.length
+    ? `<select onchange="assignAdd(this.value)" title="Assign this project to a person. Someone who may only view it gets edit access."
+               style="background:#1e1e2e;border:1px solid #444;color:#ccc;border-radius:4px;padding:3px 6px;font-size:0.78rem;">
+         <option value="">＋ assign a person…</option>
+         ${free.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)} · ${escHtml(p.id)}</option>`).join('')}
+       </select>` : '';
+  el.innerHTML = `<span>Assigned to:</span>${chips || '<span style="color:#666;">nobody</span>'}${sel}`;
+  el.style.display = 'flex';
+}
+
+async function saveAssigned(ids) {
+  if (!activeProj) return;
+  const name = activeProj.name;
+  const res  = await fetch(`/api/project/${encodeURIComponent(name)}/assigned`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ people: ids }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { if (res.status !== 403) showToast('Not saved: ' + errMsg(data), 4000, 'red'); renderAssigned(); return; }
+  const p = projects.find(q => q.name === name);
+  if (p) p.assigned = data.assigned.map(x => x.name);
+  if (activeProj && activeProj.name === name) {
+    activeProj.assigned = { ...(activeProj.assigned || {}), assigned: data.assigned };
+    activeProj.config.assigned_to = data.assigned.map(x => x.id);
+    renderAssigned();
+  }
+  renderProjectList();
+  if ((data.gave_edit || []).length) showToast(`${data.gave_edit.join(', ')} can now edit this project`, 4000);
+}
+function _assignedIds() { return ((activeProj && activeProj.assigned && activeProj.assigned.assigned) || []).map(p => p.id); }
+function assignAdd(id) { if (id) saveAssigned([..._assignedIds(), id]); }
+function assignRemove(id) { saveAssigned(_assignedIds().filter(x => x !== id)); }
 
 // ============================================================
 // Tags (config.tags) — chips in the Tags card and the project list

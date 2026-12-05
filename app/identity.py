@@ -334,6 +334,23 @@ def rename_project(old: str, new: str) -> None:
             _save(d)
 
 
+def people_names() -> dict:
+    """{e-mail: {"name": the name to show, "blocked": bool}} for everyone on the list."""
+    d = _load()
+    out = {}
+    for email in set(d["people"]) | env_admins():
+        p = d["people"].get(email) or {}
+        out[email] = {"name": str(p.get("name") or "").strip() or email.split("@")[0],
+                      "blocked": bool(p.get("blocked"))}
+    return out
+
+
+def role_of_email(email: str, project: str) -> str:
+    """The role of a person on the list (not the caller) in a project."""
+    email = email.strip().lower()
+    return role_of({"id": email, "admin": is_admin(email)}, project)
+
+
 def set_person(email: str, name=None, admin=None, blocked=None, by: str = "", roles=None) -> dict:
     """Add a person or change their name / admin / blocked flags, or their
     roles (`roles`: {project: role, or None to take the entry away})."""
