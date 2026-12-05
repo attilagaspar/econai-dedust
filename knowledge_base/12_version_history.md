@@ -847,3 +847,12 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   person is refused even with a valid token. Nothing changes until
   `DEDUST_ACCESS_TEAM` and `DEDUST_ACCESS_AUD` are set. The agreed plan for
   the further steps (activity log, roles, page warning) is in 08. 11 tests.
+- Dec 5 — **Inviting from the People window (Phase B step 1b).** Who gets
+  through the sign-in page was a list kept by hand in the proxy's dashboard.
+  The instance now keeps it: the Access policy admits one rule group, and
+  `app/access_list.py` rewrites that group from the people list at every
+  change (listed and not blocked, plus `DEDUST_ADMINS`). Add a person in
+  the People window and they can sign in; block or remove them and they
+  cannot. A failed update leaves the change in place and is shown with Try
+  again (`POST /api/people/sync`). Off until `DEDUST_ACCESS_ACCOUNT` and
+  `DEDUST_ACCESS_API_TOKEN` are set. 4 tests.

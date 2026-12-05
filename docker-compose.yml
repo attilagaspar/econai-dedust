@@ -29,6 +29,13 @@ services:
       DEDUST_ACCESS_AUD: ${DEDUST_ACCESS_AUD:-}
       DEDUST_ADMINS: ${DEDUST_ADMINS:-}
       DEDUST_PEOPLE_PATH: /data/people.json
+      # Inviting from the People window: the instance keeps the proxy's allow
+      # list itself (one Access rule group). Account id, an API token that may
+      # edit the account's Access rule groups, and the group's name (default
+      # "Dedust people"). Unset = the proxy's list is kept by hand.
+      DEDUST_ACCESS_ACCOUNT: ${DEDUST_ACCESS_ACCOUNT:-}
+      DEDUST_ACCESS_API_TOKEN: ${DEDUST_ACCESS_API_TOKEN:-}
+      DEDUST_ACCESS_GROUP: ${DEDUST_ACCESS_GROUP:-}
       # LLM keys — pass through whichever the host has set.
       # EU pair (azure: models, live) + US pair (azure_us: models, batch).
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

@@ -1,7 +1,8 @@
 # Remote access & multi-user collaboration — plan
 
-**STATUS (2026-12-04): Phase B (multi-user) — plan agreed, step 1 (sign-in and
-the people list) built app-side; see the Phase B section. Phase C is live on Azure.**
+**STATUS (2026-12-05): Phase B (multi-user) — plan agreed, step 1 (sign-in, the
+people list, inviting from the People window) built app-side; see the Phase B
+section. Phase C is live on Azure.**
 
 **STATUS (2026-07-08): Phase A + A′ app-side work is IMPLEMENTED** (token guard
 middleware + `/api/login` + login page, `_resolve_folder` caging via the
@@ -77,11 +78,14 @@ HTTP, dynamic IP, port scanners). Instead:
 
 ## Phase B — multi-user on the same server
 
-**STATUS (2026-12-04): plan agreed with Attila; step 1 BUILT app-side
-(`app/identity.py`, guard, `/api/me`, `/api/people`, dashboard People
-window, `tests/test_identity.py`). Inert until `DEDUST_ACCESS_TEAM` and
+**STATUS (2026-12-05): plan agreed with Attila; step 1 BUILT app-side
+(`app/identity.py`, `app/access_list.py`, guard, `/api/me`, `/api/people`,
+dashboard People window, `tests/test_identity.py`) and deployed 2026-12-04
+without the invite part. Inert until `DEDUST_ACCESS_TEAM` and
 `DEDUST_ACCESS_AUD` are set; the Cloudflare Access setup in front of the
-tunnel is the user's step. Steps 2–4 not built.**
+tunnel is the user's step. Rollout he chose: the sign-in is tried on a new
+hostname of the instance while the old hostname stays open with the shared
+token, and the old one is closed only when he says so. Steps 2–4 not built.**
 
 Wanted: colleagues and RAs get personal access, the instance knows who may
 do what, and it records who did what and when (who started the GPU server).
@@ -145,8 +149,36 @@ Decisions (Attila, 2026-12-04):
 - Settings: `DEDUST_ACCESS_TEAM` (team name or domain), `DEDUST_ACCESS_AUD`
   (one or more AUD tags), `DEDUST_ADMINS`. Both hostnames of an instance
   must sit behind Access, or the uncovered one is a way around it.
-- Still to do on the VM when it goes live: the people file is on the Docker
-  volume, which the nightly backup does not copy.
+- The people file is on the Docker volume; the VM's nightly backup copies
+  the volume's small state files since 2026-12-04.
+
+### Step 1b — inviting from the People window (BUILT 2026-12-05, app side)
+
+Keeping the allow list by hand in the proxy's dashboard was the one chore
+left, so the instance keeps it itself (`app/access_list.py`).
+
+- Access admits the members of one **rule group**; the instance owns that
+  group and rewrites it from the people list at every change: one "this
+  e-mail address" rule per person who is listed and not blocked, plus the
+  admins of `DEDUST_ADMINS`. Inviting = adding a person in the People
+  window; blocking or removing takes them off the sign-in side as well.
+  Nothing is e-mailed: the admin tells the person the address.
+- The change is saved in the people list first; then the group is sent
+  (`GET` by name, `POST` to create, `PUT` to replace; nothing is sent when
+  nobody's access changed). A failure leaves the change in place and shows
+  in the People window with **Try again** (`POST /api/people/sync`, which
+  also creates the group the first time). `GET /api/people` carries `door`:
+  `{configured, group, ok, at, error, count}`.
+- The group belongs to the instance: a rule put into it by hand is
+  overwritten. Rules for anyone else go into the Access policy next to it.
+- Settings: `DEDUST_ACCESS_ACCOUNT` (account id), `DEDUST_ACCESS_API_TOKEN`
+  (an API token that may edit the account's Access rule groups; a secret
+  that can open the door, so scoped to that and nothing else),
+  `DEDUST_ACCESS_GROUP` (the group's name, default "Dedust people"; a second
+  instance on the same account sets its own). Unset = the proxy's list is
+  kept by hand, as in step 1.
+- On the proxy side, once: the application's Allow policy includes the rule
+  group (selector *Rule groups*) instead of a list of addresses.
 
 ### Step 2 — activity log, names in the data (not built)
 

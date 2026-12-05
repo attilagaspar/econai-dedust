@@ -740,7 +740,11 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   stays as the shared key for scripts and emergencies. **People list** per
   instance (first visit or added by an admin; name, admin, blocked) with a
   People window in the dashboard for admins. Off until `DEDUST_ACCESS_TEAM`
-  and `DEDUST_ACCESS_AUD` are set.
+  and `DEDUST_ACCESS_AUD` are set. **Inviting from the People window**: with
+  `DEDUST_ACCESS_ACCOUNT` and `DEDUST_ACCESS_API_TOKEN` set the instance
+  keeps the proxy's allow list itself (one Access rule group, rewritten
+  from the people list at every change; `app/access_list.py`), so adding,
+  blocking and removing a person there is all it takes.
 - Phase B steps 2–4 (activity log and names in the data, roles, the page
   warning) are planned, not built: [08](08_remote_and_collaboration.md).
 

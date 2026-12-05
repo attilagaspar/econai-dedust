@@ -203,3 +203,124 @@ def test_team_setting_accepts_a_name_or_a_domain(monkeypatch):
     assert identity.audiences() == ["x", "y"] and identity.enabled()
     monkeypatch.delenv("DEDUST_ACCESS_AUD")
     assert not identity.enabled()
+
+
+# ── inviting: the people list is sent to the sign-in side's allow list ──────
+
+class _FakeDoor:
+    """The sign-in service's rule groups, in memory."""
+
+    def __init__(self):
+        self.groups, self.calls, self.fail = [], [], None
+
+    def __call__(self, method, path, body=None):
+        self.calls.append((method, path.split("?")[0], body))
+        if self.fail:
+            raise RuntimeError(self.fail)
+        assert path.startswith("/accounts/acct-1/access/groups")
+        if method == "GET":
+            return [dict(g) for g in self.groups]
+        if method == "POST":
+            self.groups.append(dict(body, id=f"g{len(self.groups) + 1}"))
+            return self.groups[-1]
+        gid = path.rsplit("/", 1)[1]
+        g = next(x for x in self.groups if x["id"] == gid)
+        g.update(body)
+        return g
+
+    def emails(self, name="Dedust people"):
+        g = next(x for x in self.groups if x["name"] == name)
+        return [r["email"]["email"] for r in g["include"]]
+
+    def writes(self):
+        return [m for m, _, _ in self.calls if m != "GET"]
+
+
+@pytest.fixture()
+def door(monkeypatch, signin):
+    from app import access_list
+    monkeypatch.setenv("DEDUST_ACCESS_ACCOUNT", "acct-1")
+    monkeypatch.setenv("DEDUST_ACCESS_API_TOKEN", "api-secret")
+    monkeypatch.delenv("DEDUST_ACCESS_GROUP", raising=False)
+    fake = _FakeDoor()
+    monkeypatch.setattr(access_list, "_call", fake)
+    access_list._STATE.update(ok=None, at=None, error=None, count=None, emails=None)
+    return fake
+
+
+def test_inviting_blocking_and_removing_follow_through_to_the_sign_in_list(signin, door, keys):
+    boss = {"Cf-Access-Jwt-Assertion": _signed(keys["current"][0], email="boss@example.org")}
+    d = signin.get("/api/people", headers=boss).json()["door"]
+    assert d["configured"] and d["ok"] is None and d["group"] == "Dedust people" and not door.calls
+
+    r = signin.put("/api/people/Anna@Example.org", headers=boss, json={"name": "Anna"}).json()
+    assert r["door"]["ok"] is True and r["door"]["count"] == 2
+    assert door.writes() == ["POST"] and door.emails() == ["anna@example.org", "boss@example.org"]
+
+    signin.put("/api/people/bela@example.org", headers=boss, json={})
+    assert door.writes() == ["POST", "PUT"] and len(door.emails()) == 3
+
+    n = len(door.calls)                                   # a change that lets nobody in or out sends nothing
+    signin.put("/api/people/anna@example.org", headers=boss, json={"name": "Anna K.", "admin": True})
+    assert len(door.calls) == n
+
+    signin.put("/api/people/anna@example.org", headers=boss, json={"blocked": True})
+    assert door.emails() == ["bela@example.org", "boss@example.org"]
+    signin.put("/api/people/anna@example.org", headers=boss, json={"blocked": False})
+    assert "anna@example.org" in door.emails()
+
+    r = signin.delete("/api/people/bela@example.org", headers=boss).json()
+    assert r["ok"] and r["door"]["ok"] and door.emails() == ["anna@example.org", "boss@example.org"]
+    g = door.groups[0]
+    assert g["exclude"] == [] and g["require"] == [] and g["is_default"] is False
+
+
+def test_a_failed_update_keeps_the_change_and_says_so(signin, door, keys):
+    boss = {"Cf-Access-Jwt-Assertion": _signed(keys["current"][0], email="boss@example.org")}
+    door.fail = "Authentication error"
+    r = signin.put("/api/people/anna@example.org", headers=boss, json={})
+    assert r.status_code == 200 and r.json()["ok"] and r.json()["door"]["ok"] is False
+    assert "Authentication error" in r.json()["door"]["error"]
+    d = signin.get("/api/people", headers=boss).json()
+    assert "anna@example.org" in {p["email"] for p in d["people"]} and d["door"]["ok"] is False
+
+    door.fail = None
+    r = signin.post("/api/people/sync", headers=boss).json()
+    assert r["door"]["ok"] is True and door.emails() == ["anna@example.org", "boss@example.org"]
+    # a rule somebody put into the group by hand is overwritten at the next send
+    door.groups[0]["include"].append({"email_domain": {"domain": "elsewhere.org"}})
+    signin.post("/api/people/sync", headers=boss)
+    assert door.groups[0]["include"] == [{"email": {"email": e}} for e in ("anna@example.org", "boss@example.org")]
+
+    anna = {"Cf-Access-Jwt-Assertion": _signed(keys["current"][0])}
+    assert signin.post("/api/people/sync", headers=anna).status_code == 403
+
+
+def test_without_the_connection_the_people_list_works_as_before(signin, keys):
+    from app import access_list
+    boss = {"Cf-Access-Jwt-Assertion": _signed(keys["current"][0], email="boss@example.org")}
+    r = signin.put("/api/people/anna@example.org", headers=boss, json={}).json()
+    assert r["ok"] and r["door"]["configured"] is False
+    assert signin.post("/api/people/sync", headers=boss).status_code == 400
+    assert not access_list.configured()
+
+
+def test_the_sign_in_service_error_is_passed_on_without_the_secret(monkeypatch):
+    import io
+    import urllib.error
+    from app import access_list
+    monkeypatch.setenv("DEDUST_ACCESS_ACCOUNT", "acct-1")
+    monkeypatch.setenv("DEDUST_ACCESS_API_TOKEN", "api-secret")
+    seen = {}
+
+    def refuse(req, timeout=0):
+        seen["auth"] = req.get_header("Authorization")
+        seen["url"] = req.full_url
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(
+            json.dumps({"success": False, "errors": [{"code": 10000, "message": "Authentication error"}]}).encode()))
+    monkeypatch.setattr(access_list.urllib.request, "urlopen", refuse)
+    with pytest.raises(RuntimeError) as e:
+        access_list._find()
+    assert str(e.value) == "Authentication error" and "api-secret" not in str(e.value)
+    assert seen["auth"] == "Bearer api-secret"
+    assert seen["url"].startswith("https://api.cloudflare.com/client/v4/accounts/acct-1/access/groups?name=Dedust+people")

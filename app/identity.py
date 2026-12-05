@@ -224,6 +224,13 @@ def list_people() -> list:
     return out
 
 
+def allowed_emails() -> list:
+    """Everyone who should get through the sign-in page: the people on the
+    list who are not blocked, and the admins named in the configuration."""
+    d = _load()
+    return sorted(env_admins() | {e for e, p in d["people"].items() if not p.get("blocked")})
+
+
 def set_person(email: str, name=None, admin=None, blocked=None, by: str = "") -> dict:
     """Add a person or change their name / admin / blocked flags."""
     email = email.strip().lower()

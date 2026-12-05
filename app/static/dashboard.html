@@ -1015,6 +1015,7 @@ async function _ppRender(msg) {
   let d;
   try { d = await _notesApi('GET', '/api/people'); }
   catch (e) { body.innerHTML = `<p style="color:#f87171;font-size:0.85rem;">${escHtml(e.message)}</p>`; return; }
+  const door = d.door || {};
   const rows = (d.people || []).map(p => {
     const em = escHtml(p.email), self = p.email === _me.id, fixed = p.admin_fixed;
     return `<tr class="${p.blocked ? 'blocked' : ''}">
@@ -1028,31 +1029,66 @@ async function _ppRender(msg) {
       <td style="text-align:right;white-space:nowrap;">${self || fixed ? '' :
         (_ppArmed === p.email
           ? `<button class="btn btn-secondary" style="padding:2px 8px;background:#7f1d1d;" onclick="_ppRemove('${em}')">Remove — sure?</button>`
-          : `<button class="btn btn-secondary" style="padding:2px 8px;" onclick="_ppArmed='${em}'; _ppRender()" title="Forget this person. It does not keep them out: block them, or remove them on the sign-in side.">Remove</button>`)}</td>
+          : `<button class="btn btn-secondary" style="padding:2px 8px;" onclick="_ppArmed='${em}'; _ppRender()" title="${door.configured ? 'Take this person off the list: they no longer get in.' : 'Forget this person. It does not keep them out: block them, or remove them on the sign-in side.'}">Remove</button>`)}</td>
     </tr>`;
   }).join('');
+  // where this instance keeps the sign-in side's allow list, the people list IS the guest list
+  const doorLine = !door.configured ? '' :
+    door.ok === true
+      ? `<div style="font-size:0.78rem;color:#7c8;margin:0 0 10px;">✓ Sign-in list up to date · ${door.count} address${door.count === 1 ? '' : 'es'} · ${_fmtWhen(door.at)}</div>`
+    : door.ok === false
+      ? `<div style="font-size:0.8rem;color:#f87171;margin:0 0 10px;">The sign-in list was not updated: ${escHtml(door.error || 'unknown error')}
+           <button class="btn btn-secondary" style="padding:2px 8px;margin-left:6px;" onclick="_ppSync()">Try again</button></div>`
+      : `<div style="font-size:0.8rem;color:#f0c040;margin:0 0 10px;">The sign-in list has not been sent since the server started.
+           <button class="btn btn-secondary" style="padding:2px 8px;margin-left:6px;" onclick="_ppSync()">Send now</button></div>`;
+  const inp = 'background:#0d1b35;border:1px solid #1c3566;color:#ddd;border-radius:4px;padding:5px 8px;font-size:0.8rem;';
   body.innerHTML =
     (d.signin ? '' : '<p style="font-size:0.8rem;color:#f0c040;margin:0 0 10px;">Personal sign-in is not set up on this instance yet: everyone comes in with the shared key, so nobody appears here by name.</p>') +
-    `<p style="font-size:0.8rem;color:#888;margin:0 0 10px;">Who gets in at all is decided on the sign-in side. This list is what they are here: a person appears at their first visit, or when you add them.</p>
-     <table class="people-table"><tr><th>E-mail</th><th>Name</th><th style="text-align:center;">Admin</th><th style="text-align:center;">Blocked</th><th>Last seen</th><th></th></tr>${rows || '<tr><td colspan="6" style="color:#667;">Nobody yet.</td></tr>'}</table>
+    (door.configured
+      ? `<p style="font-size:0.8rem;color:#888;margin:0 0 6px;">The people on this list get in through the sign-in page with their e-mail address. A blocked or removed person does not. Dedust keeps the sign-in side's list (rule group “${escHtml(door.group || '')}”) the same as this one.</p>`
+      : `<p style="font-size:0.8rem;color:#888;margin:0 0 10px;">Who gets in at all is decided on the sign-in side. This list is what they are here: a person appears at their first visit, or when you add them.</p>`) +
+    doorLine +
+    `<table class="people-table"><tr><th>E-mail</th><th>Name</th><th style="text-align:center;">Admin</th><th style="text-align:center;">Blocked</th><th>Last seen</th><th></th></tr>${rows || '<tr><td colspan="6" style="color:#667;">Nobody yet.</td></tr>'}</table>
      <div style="display:flex;gap:8px;margin-top:12px;align-items:center;">
-       <input id="pp-new" type="text" placeholder="e-mail address" style="flex:1;background:#0d1b35;border:1px solid #1c3566;color:#ddd;border-radius:4px;padding:5px 8px;font-size:0.8rem;" onkeydown="if (event.key === 'Enter') _ppAdd()">
-       <button class="btn btn-secondary" onclick="_ppAdd()">+ Add</button>
+       <input id="pp-new" type="text" placeholder="e-mail address" style="flex:2;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
+       <input id="pp-new-name" type="text" placeholder="name (optional)" style="flex:1;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
+       <button class="btn btn-secondary" onclick="_ppAdd()">${door.configured ? '＋ Invite' : '+ Add'}</button>
      </div>
      <div id="pp-msg" style="font-size:0.8rem;margin-top:8px;color:${msg && msg.err ? '#f87171' : '#86efac'};">${msg ? escHtml(msg.text) : ''}</div>`;
 }
+// the message after a change: what was saved, and whether the sign-in side followed
+function _ppAfter(r, saved, andDoor) {
+  const door = (r && r.door) || {};
+  if (!door.configured) return {text: saved};
+  if (door.ok === false) return {text: `${saved} The sign-in list was not updated: ${door.error || 'unknown error'}`, err: true};
+  return {text: saved + (andDoor ? ' ' + andDoor : '')};
+}
 async function _ppSet(email, patch) {
-  try { await _notesApi('PUT', '/api/people/' + encodeURIComponent(email), patch); _ppArmed = null; await _ppRender({text: 'Saved.'}); }
-  catch (e) { await _ppRender({text: e.message, err: true}); }
+  try {
+    const r = await _notesApi('PUT', '/api/people/' + encodeURIComponent(email), patch);
+    _ppArmed = null;
+    await _ppRender(_ppAfter(r, 'Saved.', 'blocked' in patch ? (patch.blocked ? 'They no longer get in.' : 'They can sign in again.') : ''));
+  } catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 async function _ppAdd() {
   const v = (document.getElementById('pp-new').value || '').trim();
+  const name = (document.getElementById('pp-new-name').value || '').trim();
   if (!v) return;
-  try { await _notesApi('PUT', '/api/people/' + encodeURIComponent(v), {}); await _ppRender({text: `${v} added.`}); }
-  catch (e) { await _ppRender({text: e.message, err: true}); }
+  try {
+    const r = await _notesApi('PUT', '/api/people/' + encodeURIComponent(v), name ? {name} : {});
+    const where = _me.via === 'access' ? location.origin : "this instance's sign-in address";
+    await _ppRender(_ppAfter(r, `${v} added.`, `They can now sign in at ${where} with this e-mail address — send them the address.`));
+  } catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 async function _ppRemove(email) {
-  try { await _notesApi('DELETE', '/api/people/' + encodeURIComponent(email)); _ppArmed = null; await _ppRender({text: `${email} removed from the list.`}); }
+  try {
+    const r = await _notesApi('DELETE', '/api/people/' + encodeURIComponent(email));
+    _ppArmed = null;
+    await _ppRender(_ppAfter(r, `${email} removed from the list.`, 'They no longer get in.'));
+  } catch (e) { await _ppRender({text: e.message, err: true}); }
+}
+async function _ppSync() {
+  try { const r = await _notesApi('POST', '/api/people/sync'); await _ppRender(_ppAfter(r, '', 'Sign-in list sent.')); }
   catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 // ── Notes: topics (sidebar) and a board of timestamped post-its (detail) ──

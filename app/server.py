@@ -150,6 +150,7 @@ app.add_middleware(
 import contextvars
 import secrets as _secrets
 from app import identity as _identity
+from app import access_list as _access_list
 
 _REMOTE_REQ = contextvars.ContextVar("econai_remote_request", default=False)
 PROJECTS_ROOT = (Path(__file__).parent.parent / "projects").resolve()
@@ -255,16 +256,20 @@ class PersonBody(BaseModel):
 
 @app.get("/api/people")
 def api_people():
-    """Everyone this instance knows: added by an admin, or seen signing in."""
+    """Everyone this instance knows: invited by an admin, or seen signing
+    in. `door` says whether the sign-in side's allow list is kept by this
+    instance and whether it is the same as this list right now."""
     _require_admin()
-    return {"people": _identity.list_people(), "signin": _identity.enabled()}
+    return {"people": _identity.list_people(), "signin": _identity.enabled(), "door": _access_list.status()}
 
 
 @app.put("/api/people/{email}")
 def api_people_set(email: str, body: PersonBody):
-    """Add a person, or change their name, admin right or blocked state. An
-    admin cannot block themself or give up their own admin right (so the
-    instance is never left without one by a slip)."""
+    """Invite a person, or change their name, admin right or blocked state.
+    An admin cannot block themself or give up their own admin right (so the
+    instance is never left without one by a slip). The change is saved
+    here first, then the sign-in side's allow list is brought in line; if
+    that fails the change stays and `door` carries the reason."""
     me = _require_admin()
     email = email.strip().lower()
     if email == me["id"] and (body.blocked or body.admin is False):
@@ -273,21 +278,36 @@ def api_people_set(email: str, body: PersonBody):
         raise HTTPException(status_code=400, detail="This admin is set in the server's configuration (DEDUST_ADMINS) "
                                                     "and can only be changed there")
     try:
-        return {"ok": True, "person": _identity.set_person(email, body.name, body.admin, body.blocked, by=me["id"])}
+        person = _identity.set_person(email, body.name, body.admin, body.blocked, by=me["id"])
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "person": person, "door": _access_list.sync()}
 
 
 @app.delete("/api/people/{email}")
 def api_people_remove(email: str):
-    """Forget a person. This does not keep them out: if the sign-in proxy
-    still admits them they are listed again at their next visit (block them
-    here, or remove them at the proxy)."""
+    """Take a person off the list. Where this instance keeps the sign-in
+    side's allow list they no longer get in; where it does not, the
+    sign-in side may still admit them and they are listed again at their
+    next visit (block them instead)."""
     me = _require_admin()
     email = email.strip().lower()
     if email == me["id"]:
         raise HTTPException(status_code=400, detail="You cannot remove yourself")
-    return {"ok": _identity.remove_person(email)}
+    if email in _identity.env_admins():
+        raise HTTPException(status_code=400, detail="This admin is set in the server's configuration (DEDUST_ADMINS) "
+                                                    "and can only be removed there")
+    return {"ok": _identity.remove_person(email), "door": _access_list.sync()}
+
+
+@app.post("/api/people/sync")
+def api_people_sync():
+    """Send the whole allow list to the sign-in side again (after a failed
+    update, or the first time, which also creates the list there)."""
+    _require_admin()
+    if not _access_list.configured():
+        raise HTTPException(status_code=400, detail="This instance is not connected to the sign-in side's allow list")
+    return {"door": _access_list.sync(force=True)}
 
 
 # ---------------------------------------------------------------------------
