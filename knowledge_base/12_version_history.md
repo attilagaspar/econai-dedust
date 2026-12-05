@@ -859,6 +859,8 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
 - Dec 5 — People window wording: the state of the sign-in side's allow list
   reads "Synced with the sign-in page" / "Not synced" (button **Sync now**)
   instead of "sent", which the first admin to use it did not understand.
+  The button that adds a person reads **+ Add**, not "Invite": nothing is
+  mailed to the person, and the message after adding says so.
   Personal sign-in and inviting went live on the Azure instance the same
   day, on a second hostname; the old hostname stays open with the shared
   token until the owner closes it.

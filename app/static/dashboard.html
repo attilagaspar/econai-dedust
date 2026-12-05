@@ -1052,7 +1052,7 @@ async function _ppRender(msg) {
      <div style="display:flex;gap:8px;margin-top:12px;align-items:center;">
        <input id="pp-new" type="text" placeholder="e-mail address" style="flex:2;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
        <input id="pp-new-name" type="text" placeholder="name (optional)" style="flex:1;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
-       <button class="btn btn-secondary" onclick="_ppAdd()">${door.configured ? '＋ Invite' : '+ Add'}</button>
+       <button class="btn btn-secondary" onclick="_ppAdd()" title="${door.configured ? 'Adds the address to the list, so this person can sign in. Nothing is e-mailed to them: tell them the address of this instance yourself.' : 'Adds the person to this list'}">+ Add</button>
      </div>
      <div id="pp-msg" style="font-size:0.8rem;margin-top:8px;color:${msg && msg.err ? '#f87171' : '#86efac'};">${msg ? escHtml(msg.text) : ''}</div>`;
 }
@@ -1077,7 +1077,7 @@ async function _ppAdd() {
   try {
     const r = await _notesApi('PUT', '/api/people/' + encodeURIComponent(v), name ? {name} : {});
     const where = _me.via === 'access' ? location.origin : "this instance's sign-in address";
-    await _ppRender(_ppAfter(r, `${v} added.`, `They can now sign in at ${where} with this e-mail address — send them the address.`));
+    await _ppRender(_ppAfter(r, `${v} added.`, `They can now sign in at ${where} with this e-mail address. Nothing was e-mailed to them: tell them yourself.`));
   } catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 async function _ppRemove(email) {
