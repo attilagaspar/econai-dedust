@@ -34,7 +34,7 @@
     <option value="skip">⊘ skip (no annotations)</option>
   </select>
   <span id="crop-origin-pill" style="display:none;margin-left:6px;padding:2px 8px;border:1px solid #2a4a8e;border-radius:10px;background:#12224a;color:#cde;font-size:11px;white-space:nowrap;"></span>
-  <button id="delete-page-btn" onclick="deleteCurrentPage()" disabled
+  <button id="delete-page-btn" data-needs="edit" onclick="deleteCurrentPage()" disabled
           title="Delete this page — image + annotations move to the project's _trash_pages folder (recoverable)"
           style="background:#0d1b35;border:1px solid #0f3460;border-radius:3px;color:#ccc;font-size:11px;padding:2px 6px;margin-left:4px;cursor:pointer;">🗑</button>
   <div id="search-wrap" style="display:flex;align-items:center;gap:3px;margin-left:8px;">
@@ -44,8 +44,9 @@
            onkeydown="searchKeydown(event)">
     <button class="nav-btn" onclick="runSearch()" title="Search all pages of this folder">🔍</button>
   </div>
+  <span data-view-banner></span>
   <div style="flex:1"></div>
-  <button onclick="openPromptPalette()"
+  <button data-needs="edit" onclick="openPromptPalette()"
           style="background:#0f3460;border:1px solid #1a3a6e;border-radius:3px;color:#aaa;padding:2px 9px;cursor:pointer;font-size:11px;"
           title="Manage saved LLM prompts">📋 Prompts</button>
   <label for="folder-input" style="color:#666;font-size:11px;">Folder:</label>
@@ -65,45 +66,45 @@
     <div id="page-nav">
       <!-- Row 1: annotation analysis tools -->
       <div class="nav-row">
-        <button class="nav-btn" id="overlap-btn" onclick="findOverlaps()" disabled
+        <button class="nav-btn" id="overlap-btn" data-needs="edit" onclick="findOverlaps()" disabled
                 title="Flag shapes whose area is mostly covered by other shapes">🔍 Overlaps</button>
-        <input id="overlap-threshold" type="number" value="50" min="1" max="99"
+        <input id="overlap-threshold" data-needs="edit" type="number" value="50" min="1" max="99"
                style="width:40px;background:#0d1b35;border:1px solid #0f3460;color:#ccc;border-radius:3px;padding:2px 4px;font-size:11px;text-align:center"
                title="Overlap threshold (%)">
-        <span style="font-size:11px;color:#666">%</span>
-        <button class="nav-btn" id="trim-overlaps-btn" onclick="trimOverlaps()" disabled
+        <span data-needs="edit" style="font-size:11px;color:#666">%</span>
+        <button class="nav-btn" id="trim-overlaps-btn" data-needs="edit" onclick="trimOverlaps()" disabled
                 title="For every overlapping pair, split the overlap region evenly between both shapes">✂ Trim overlaps</button>
-        <button class="nav-btn" id="merge-overlaps-btn" onclick="mergeOverlaps()" disabled
+        <button class="nav-btn" id="merge-overlaps-btn" data-needs="edit" onclick="mergeOverlaps()" disabled
                 title="Merge overlapping boxes of the SAME label into one box that covers them all (e.g. a stack of predicted 'stop' boxes → one stop box). Never merges different labels; lattice cells are left alone. Ctrl+Z undoes it.">⊞ Merge overlaps</button>
-        <button class="nav-btn" id="vtrim-btn" onclick="verticalTrim()" disabled
+        <button class="nav-btn" id="vtrim-btn" data-needs="edit" onclick="verticalTrim()" disabled
                 title="Vertical trim (T): give every box the page's median left and right edge, so all boxes have the same width and sit in one column. With two or more boxes selected, only those. Ctrl+Z undoes it.">▯ VTrim</button>
-        <button class="nav-btn" id="lattice-btn" onclick="openLatticeModal()" disabled
+        <button class="nav-btn" id="lattice-btn" data-needs="edit" onclick="openLatticeModal()" disabled
                 title="Detect lattice rows and columns from annotated cells (whole page = one table)">🔲 Lattice</button>
-        <button class="nav-btn" id="lattice-sel-btn" onclick="runLatticeDetectSelection()" disabled
+        <button class="nav-btn" id="lattice-sel-btn" data-needs="edit" onclick="runLatticeDetectSelection()" disabled
                 title="Detect a separate lattice on the SELECTED shapes only (a new table). Ctrl+drag / Ctrl+click to select the cells of one table, then click this.">🔲＋ Lattice (sel)</button>
-        <button class="nav-btn" id="newsflow-btn" onclick="openNewsflowModal()" disabled
+        <button class="nav-btn" id="newsflow-btn" data-needs="edit" onclick="openNewsflowModal()" disabled
                 title="Reconstruct newspaper reading flow: find columns and bands, merge text boxes into clean elements, split at titles, stamp reading order + article groups">📰 Flow</button>
-        <button class="nav-btn" id="newsflow-grid-btn" onclick="toggleFlowGrid()" disabled style="display:none"
+        <button class="nav-btn" id="newsflow-grid-btn" data-needs="edit" onclick="toggleFlowGrid()" disabled style="display:none"
                 title="Show the flow grid: column gutters (drag to move both columns' edge), per-column element boundaries (drag to resize both neighbours, Alt+click to merge), dashed band cuts">▦ Flow grid</button>
-        <button class="nav-btn" id="newsflow-split-btn" onclick="toggleFlowSplitMode()" disabled style="display:none"
+        <button class="nav-btn" id="newsflow-split-btn" data-needs="edit" onclick="toggleFlowSplitMode()" disabled style="display:none"
                 title="Split mode: click inside a flow element to cut it in two at that height (the lower half starts with no text; reading order renumbers automatically)">✂ Split element</button>
         <button class="nav-btn" id="lattice-grid-btn" onclick="toggleLatticeGrid()" disabled style="display:none"
                 title="Show / hide the detected lattice grid overlay">📐 Show Grid</button>
-        <button class="nav-btn" id="lattice-col-sep-btn" onclick="toggleLatticeSepMode('col')" disabled style="display:none"
+        <button class="nav-btn" id="lattice-col-sep-btn" data-needs="edit" onclick="toggleLatticeSepMode('col')" disabled style="display:none"
                 title="Click inside a lattice column to split it with a vertical separator">┃ Col sep</button>
-        <button class="nav-btn" id="lattice-row-sep-btn" onclick="toggleLatticeSepMode('row')" disabled style="display:none"
+        <button class="nav-btn" id="lattice-row-sep-btn" data-needs="edit" onclick="toggleLatticeSepMode('row')" disabled style="display:none"
                 title="Click inside a lattice row to split it with a horizontal separator">━ Row sep</button>
-        <button class="nav-btn" id="lattice-del-sep-btn" onclick="toggleLatticeSepMode('delete')" disabled style="display:none"
+        <button class="nav-btn" id="lattice-del-sep-btn" data-needs="edit" onclick="toggleLatticeSepMode('delete')" disabled style="display:none"
                 title="Click a lattice grid line to delete that separator and merge the two adjacent columns/rows">✕ Del sep</button>
-        <button class="nav-btn" id="lattice-split-btn" onclick="toggleLatticeSplitMode()" disabled style="display:none"
+        <button class="nav-btn" id="lattice-split-btn" data-needs="edit" onclick="toggleLatticeSplitMode()" disabled style="display:none"
                 title="Click an interior grid line to cut this lattice into two separate tables — a vertical line splits left/right, a horizontal line splits top/bottom">✂ Split table</button>
-        <button class="nav-btn" id="lattice-del-btn" onclick="deleteActiveLattice()" disabled style="display:none;color:#fca5a5;border-color:#c04040;"
+        <button class="nav-btn" id="lattice-del-btn" data-needs="edit" onclick="deleteActiveLattice()" disabled style="display:none;color:#fca5a5;border-color:#c04040;"
                 title="Delete the active lattice (removes that table's cell annotations). With multiple lattices, only the active one — the one you last clicked a cell in — is removed.">✕ Lattice</button>
-        <button class="nav-btn" id="row-fill-btn" onclick="runRowFill()" disabled
+        <button class="nav-btn" id="row-fill-btn" data-needs="edit" onclick="runRowFill()" disabled
                 title="Fill inner gaps in each lattice row with one shape, then re-detect">↔ Row fill</button>
-        <button class="nav-btn" id="col-fill-btn" onclick="runColFill()" disabled
+        <button class="nav-btn" id="col-fill-btn" data-needs="edit" onclick="runColFill()" disabled
                 title="Fill inner gaps in each lattice column with one shape, then re-detect">↕ Col fill</button>
-        <button class="nav-btn" id="snap-btn" onclick="runSnapToGrid()" disabled
+        <button class="nav-btn" id="snap-btn" data-needs="edit" onclick="runSnapToGrid()" disabled
                 title="Snap every lattice shape's edges to the median band position of its row and column">⊞ Snap</button>
       </div>
       <!-- Row 2: page-level ops + diagnose -->
@@ -112,17 +113,17 @@
                 title="Batch operations across multiple pages">Batch</button>
         <button class="nav-btn" id="records-btn" onclick="openRecordBrowser()" style="display:none;"
                 title="The record browser: every record of this project with its fragments, resolution and suggestions">⛓ Records</button>
-        <button class="nav-btn" id="autofill-btn" onclick="autofill()" disabled
+        <button class="nav-btn" id="autofill-btn" data-needs="edit" onclick="autofill()" disabled
                 title="Copy annotations from first N pages to all remaining pages">Autofill</button>
-        <button class="nav-btn" id="table-btn" onclick="startTableMode()" disabled
+        <button class="nav-btn" id="table-btn" data-needs="edit" onclick="startTableMode()" disabled
                 title="Draw a table and split it into cells">Draw table</button>
-        <button class="nav-btn" id="persp-btn" onclick="startPerspMode()" disabled
+        <button class="nav-btn" id="persp-btn" data-needs="edit" onclick="startPerspMode()" disabled
                 title="Perspective correction: click 4 corners to straighten a trapezoid">Perspective</button>
-        <button class="nav-btn" id="mode-btn" onclick="toggleEditMode()" disabled
+        <button class="nav-btn" id="mode-btn" data-needs="edit" onclick="toggleEditMode()" disabled
                 title="Toggle between review and edit mode (E)">Review mode</button>
         <button class="nav-btn" id="ocr-view-btn" onclick="toggleOcrView()" disabled
                 title="Show shadow page and tune OCR preprocessing parameters">OCR View</button>
-        <button class="nav-btn" id="review-btn" onclick="openReview()" disabled
+        <button class="nav-btn" id="review-btn" data-needs="edit" onclick="openReview()" disabled
                 title="Review queue: step through only the suspect cells across the project (⚡)">⚡ Review</button>
         <label style="font-size:11px;color:#8a94a6;display:inline-flex;align-items:center;gap:3px;cursor:pointer;"
                title="Show/hide region shapes (firm_header, text_block, table_region, figure, page_header) — page-scale layout boxes drawn dashed, so they don't drown the cell layer">
@@ -141,19 +142,19 @@
           <option value="best_rows_pdf">Human&gt;LLM&gt;OCR&gt;PDF mismatch</option>
         </select>
         <span id="diagnostic-count" style="font-size:11px;color:#e94560;min-width:28px;"></span>
-        <button class="nav-btn" onclick="openRuleEditor()"
+        <button data-needs="edit" class="nav-btn" onclick="openRuleEditor()"
                 title="Define arithmetic rules between lattice columns (e.g. 1+2=4); each rule appears in the Diagnose dropdown">⚖ Rules</button>
         <button class="nav-btn" onclick="openDatasetDecl()"
                 title="Dataset declaration: name the columns of this table, mark the key, the total rows and the sums the book guarantees — this is what the data-quality checks and the tidy export read">📋 Dataset</button>
-        <button class="nav-btn" onclick="openRuleFix()"
+        <button data-needs="edit" class="nav-btn" onclick="openRuleFix()"
                 title="List all violations of the active ROW RULE on this page and ask the LLM to propose corrections">🛠 Fix rule</button>
-        <button class="nav-btn" id="smart-correct-btn" onclick="runSmartCorrect()" disabled
+        <button class="nav-btn" id="smart-correct-btn" data-needs="edit" onclick="runSmartCorrect()" disabled
                 title="Auto-correct ±1 line-count mismatches found by Diagnose: remove spurious empty lines or add leading padding">✨ Smart Correct</button>
         <button class="nav-btn" onclick="openExcelExportModal()"
                 title="Export annotations to Excel">↓ Excel</button>
-        <button class="nav-btn" id="clip-btn" onclick="toggleClipMode()"
+        <button class="nav-btn" id="clip-btn" data-needs="edit" onclick="toggleClipMode()"
                 title="Clips: stamp a colored flag on an annotation to link the same data unit across pages. Drag a flag from the tray onto an annotation, or click a flag then click an annotation.">🚩 Clips</button>
-        <button class="nav-btn" onclick="openLlmLayout()"
+        <button data-needs="edit" class="nav-btn" onclick="openLlmLayout()"
                 title="Magic wand: send the whole page to an LLM and let it propose layout annotation boxes (experimental, for training-data bootstrapping)">🪄 LLM layout</button>
       </div>
     </div>
@@ -604,7 +605,7 @@
             </div>
             <div style="display:flex;gap:4px;">
               <button class="field-run-btn" onclick="formatStructured()" title="Pretty-print the JSON">{ }</button>
-              <button class="field-run-btn" id="struct-tree-btn" onclick="toggleStructTree()" title="Toggle tree view">🌳</button>
+              <button class="field-run-btn" data-view-ok id="struct-tree-btn" onclick="toggleStructTree()" title="Toggle tree view">🌳</button>
               <button class="field-run-btn" onclick="saveStructured()" title="Save the edited record (Human-authoritative)">💾 Save</button>
             </div>
           </div>

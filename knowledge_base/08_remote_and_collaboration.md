@@ -3,6 +3,7 @@
 **STATUS (2026-12-05): Phase B (multi-user) — step 1 (sign-in, the people
 list, adding people from the People window) is live on the Azure instance;
 steps 2–4 (activity log, roles, page warning) and project assignment are
+live there since 2026-12-05 (17:59 UTC); the editor's view-only lock is
 built and not deployed; see the Phase B section.
 Phase C is live on Azure.**
 
@@ -274,6 +275,26 @@ A log of operations, not a history of every edit.
   one project. Tagged so far: the project view's settings, import,
   training and GPU cards and its Rename / Delete buttons; everything else
   is refused by the server with the reason shown.
+- **The editor is locked for a person who may only view** (built
+  2026-12-05, after the first deploy showed that such a person could type
+  corrections and draw boxes that were then refused on save and lost). A
+  label that stays, "👁 View only: you cannot change this project", sits
+  in the editor's top bar (`<span data-view-banner>`; other pages show it
+  bottom left). `roles.js` has a lock a page switches on
+  (`DedustRoles.lock({zones, allow, keys})`): inside the zones a view-only
+  person cannot type, paste, change a list, tick box or slider, or press a
+  button; only the listed keys reach the page; the label flashes when
+  something they tried did nothing. The editor's zones are the cell
+  inspector, the page status and the review strip; its keys are the ones
+  that move around (N / M, arrows, A, Ctrl+K). The editing buttons of the
+  editor's toolbars and the deciding / renumbering buttons of the record
+  browser are tagged `data-needs="edit"`; the inspector's buttons are
+  hidden by `css/editor.css`; Edit mode cannot be entered, so boxes cannot
+  be drawn, moved or deleted. Looking stays: paging, search, zoom, OCR
+  view, grids, Batch reports, record browser, dataset view, Excel export.
+  Should a change still reach the server and be refused, `roles.js` calls
+  `DedustRoles.onRefused` and the editor shows the stored page again.
+  Other pages keep the refusal bar only.
 - **Not covered:** scoring a model on its held-out projects reads those
   projects' pages with only `manage` on the model's own project.
 

@@ -909,3 +909,16 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   and a clone keep the assignment. This replaces the page-level
   "📌 Assigned to X" chip of step 4, which is removed together with the
   manage check on `flags.assignee`. 4 tests (`tests/test_assignment.py`).
+- Dec 5 — **Steps 2–4 and project assignment deployed** to the Azure
+  instance (17:59 UTC, after the person working there had stopped).
+- Dec 5 — **The editor is locked for a person who may only view.** Until
+  now such a person could type corrections and draw boxes; the server
+  refused every save and the work was lost at the next page. Now a label
+  that stays says "👁 View only: you cannot change this project", the cell
+  inspector, the page status and the review strip take no input, the
+  editing buttons (toolbars, inspector, record browser decisions) are
+  hidden, Edit mode cannot be entered, and only the keys that move around
+  reach the editor. A change that is refused anyway makes the editor show
+  the stored page again. The lock is a general part of
+  `static/js/roles.js` (`DedustRoles.lock`, `onRefused`) that the editor
+  switches on in `js/main.js`. 1 test more in `tests/test_roles.py`.

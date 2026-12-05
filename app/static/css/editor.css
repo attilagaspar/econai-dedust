@@ -615,3 +615,11 @@
       background: #0f3460; border: 1px solid #555; border-radius: 4px;
       color: #ccc; padding: 7px 18px; font-size: 13px; cursor: pointer;
     }
+
+    /* ── View only (js/roles.js): the cell inspector shows, it does not take input ── */
+    body[data-role="view"] #panel-fields button:not(.fg-toggle-btn):not([data-view-ok]),
+    body[data-role="none"] #panel-fields button:not(.fg-toggle-btn):not([data-view-ok]) { display: none !important; }
+    body[data-role="view"] #human-input,
+    body[data-role="view"] #struct-editor,
+    body[data-role="view"] #llm-prompt,
+    body[data-role="view"] #page-status { opacity: .6; cursor: not-allowed; }

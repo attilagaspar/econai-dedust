@@ -235,3 +235,30 @@ def test_the_trash_and_the_projects_folder_itself_are_for_admins(signin, keys):
     identity.set_default_role("manage")
     for folder in (str(PROJECTS_ROOT), str(PROJECTS_ROOT / "_trash" / "x" / "annotations")):
         assert signin.get("/api/pages", params={"folder": folder}, headers=anna).status_code == 403
+
+
+def test_the_editor_is_locked_on_screen_for_a_person_who_may_only_view():
+    """The screen side of view-only: the editor's editing buttons are tagged
+    (js/roles.js hides them from a person below edit), the editor switches
+    the lock on, and it shows the stored page again after a refused change."""
+    import re
+    from pathlib import Path
+    import app.server as server
+    static = Path(server.__file__).parent / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    for bid in ("mode-btn", "delete-page-btn", "table-btn", "persp-btn", "lattice-btn", "newsflow-btn",
+                "autofill-btn", "review-btn", "clip-btn", "smart-correct-btn", "trim-overlaps-btn"):
+        tag = re.search(r'<button\b[^>]*\bid="%s"[^>]*>' % bid, html)
+        assert tag and 'data-needs="edit"' in tag.group(0), bid
+    for bid in ("prev-btn", "next-btn", "clear-ann-btn", "ocr-view-btn", "records-btn"):   # looking stays
+        tag = re.search(r'<button\b[^>]*\bid="%s"[^>]*>' % bid, html)
+        assert tag and "data-needs" not in tag.group(0), bid
+    assert "data-view-banner" in html
+    main = (static / "js" / "main.js").read_text(encoding="utf-8")
+    assert "DedustRoles.lock(" in main and "DedustRoles.onRefused" in main and "'#panel-fields'" in main
+    roles = (static / "js" / "roles.js").read_text(encoding="utf-8")
+    assert "viewOnly()" in roles and "beforeinput" in roles
+    rec = (static / "js" / "records.js").read_text(encoding="utf-8")
+    for fn in ("_recDecide", "_recAcceptOne", "_recMerge", "_recResweepAll", "_recResweepFrom", "_recToggleFrag"):
+        tags = re.findall(r'<button[^>]*onclick="%s\(' % fn, rec)
+        assert tags and all('data-needs="edit"' in t for t in tags), fn

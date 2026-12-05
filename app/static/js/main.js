@@ -64,6 +64,28 @@ document.addEventListener('keydown', e => {
   if (e.key==='ArrowUp')    { navigateLattice('up');    return; }
 });
 
+// ── View only (knowledge_base/08, Phase B step 3) ───────────────────────────
+// A person who may only view the project cannot change the page: the cell
+// inspector, the page status and the review strip take no input, only the
+// keys that move around reach the editor, and should the server refuse a
+// change anyway, the page is shown again as it is stored.
+if (window.DedustRoles) {
+  DedustRoles.lock({
+    zones: ['#panel-fields', '#page-status', '#review-strip', '#rec-struct-pop', '#table-toolbar', '#persp-toolbar'],
+    allow: ['.fg-toggle-btn', '#ocr-opts input'],
+    keys: ['n', 'm', 'a', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' ', '?',
+           'PageUp', 'PageDown', 'Home', 'End', 'Ctrl+k', 'Ctrl+c'],
+  });
+  DedustRoles.onRefused = async () => {
+    if (!pages.length || !pages[pageIdx]) return;
+    editMode = false; dragState = null; undoStack.length = 0;
+    await reloadPageData();
+    if (selIdx >= (pageData?.shapes?.length || 0)) { selIdx = -1; selSet.clear(); }
+    drawOverlay(); updatePanel();
+    if (typeof _syncStatusChip === 'function') _syncStatusChip();
+  };
+}
+
 // ── Page-status coloring of the page selector ────────────────────────────────
 // stem → status ('predicted'/'corrected'/'verified'/'problem'/'skip').
 let pageStatuses = {};

@@ -522,6 +522,7 @@ function saveBatchPromptToPalette() {
 
 // ── Edit mode toggle ─────────────────────────────────────────────────────────
 function toggleEditMode() {
+  if (!editMode && window.DedustRoles?.viewOnly()) { DedustRoles.nudge(); return; }   // boxes stay as they are
   editMode=!editMode;
   const btn=document.getElementById('mode-btn');
   btn.textContent=editMode?'Edit mode':'Review mode';

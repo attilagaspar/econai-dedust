@@ -762,7 +762,11 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   words. Set in the People window (default role; per person, per project).
   A closed project is listed with a lock; whoever makes a project manages
   it. Screens hide the main controls a person may not use
-  (`static/js/roles.js`, `data-needs`).
+  (`static/js/roles.js`, `data-needs`). In the editor a person who may
+  only view cannot change anything on screen either: a label that stays
+  says "View only", the cell inspector and the page status take no input,
+  the editing buttons and Edit mode are gone, only the keys that move
+  around work, and a change the server refused brings the stored page back.
 - **Page warning (Phase B step 4)**: the editor shows "⚠ Also open: X"
   when another person or another window has the same page open. A warning only;
   who-has-what-open is kept in the server's memory by a heartbeat

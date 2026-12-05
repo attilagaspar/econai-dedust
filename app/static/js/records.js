@@ -272,7 +272,7 @@ function _recOpenModal() {
         `oninput="clearTimeout(window._recFilterT); window._recFilterT = setTimeout(() => _recSetFilter(this.value), 250)">` +
       (d.record_source === 'dataset' ? '' :
       '<button class="nav-btn" onclick="runRecordSweep({dryRun:true})" title="Report what a full sweep would change, without writing">🔍 Dry run</button>' +
-      '<button class="nav-btn" onclick="_recResweepAll()" title="Renumber every record through the whole volume (locked ids kept)">⟳ Resweep all</button>') +
+      '<button class="nav-btn" data-needs="edit" onclick="_recResweepAll()" title="Renumber every record through the whole volume (locked ids kept)">⟳ Resweep all</button>') +
       '<button class="nav-btn" id="rec-strip-btn" onclick="_recSetStrip(!_recStrip)" ' +
         'title="Strip: every fragment as a full-width crop, one under the other in record order. List: compact rows.">' +
         (_recStrip ? '☰ List view' : '📖 Strip view') + '</button>' +
@@ -327,9 +327,9 @@ function _recFragStrip(f, gid) {
         `title="Open this fragment in the editor (new tab)">${_escHtml(pg(f.stem))} · #${f.idx}</span>` +
       (f.continuation ? '<span style="color:#f0c040;">⛓ continuation</span>' : '<span style="color:#8a94a6;">record head</span>') +
       `<span style="flex:1;color:#667;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_escHtml(f.text || '')}</span>` +
-      (_recSweepTools() ? `<button class="nav-btn" style="${contStyle}" onclick="_recToggleFrag('${_escHtml(f.stem)}',${f.idx},${f.continuation ? 'true' : 'false'})" ` +
+      (_recSweepTools() ? `<button class="nav-btn" data-needs="edit" style="${contStyle}" onclick="_recToggleFrag('${_escHtml(f.stem)}',${f.idx},${f.continuation ? 'true' : 'false'})" ` +
         `title="${f.continuation ? 'Un-mark: this box STARTS a record' : 'Mark: this box CONTINUES the previous box in reading order'}">⛓${f.continuation ? ' cont.' : ''}</button>` +
-      `<button class="nav-btn" onclick="_recResweepFrom('${_escHtml(f.stem)}')" title="Renumber from this page onward (earlier pages keep their ids)">⟳▶</button>` : '') +
+      `<button class="nav-btn" data-needs="edit" onclick="_recResweepFrom('${_escHtml(f.stem)}')" title="Renumber from this page onward (earlier pages keep their ids)">⟳▶</button>` : '') +
       (f.locked ? ' <span title="hand-assigned id, kept by the sweep">🔒</span>' : '') +
     `</div>` +
     `<img src="${src}" loading="lazy" style="width:100%;display:block;background:#fff;border:1px solid #2a2a4a;border-radius:2px;">` +
@@ -347,9 +347,9 @@ function _recFragRow(f, gid) {
       `style="max-height:150px;max-width:400px;object-fit:contain;display:block;cursor:zoom-in;"></td>` +
     `<td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${_escHtml(f.text || '')}">${_escHtml(f.text || '')}</td>` +
     `<td style="white-space:nowrap;">` +
-      (_recSweepTools() ? `<button class="nav-btn" style="${contStyle}" onclick="_recToggleFrag('${_escHtml(f.stem)}',${f.idx},${f.continuation ? 'true' : 'false'})" ` +
+      (_recSweepTools() ? `<button class="nav-btn" data-needs="edit" style="${contStyle}" onclick="_recToggleFrag('${_escHtml(f.stem)}',${f.idx},${f.continuation ? 'true' : 'false'})" ` +
         `title="${f.continuation ? 'Un-mark: this box STARTS a record' : 'Mark: this box CONTINUES the previous box in reading order'}">⛓${f.continuation ? ' cont.' : ''}</button> ` +
-      `<button class="nav-btn" onclick="_recResweepFrom('${_escHtml(f.stem)}')" title="Renumber from this page onward (earlier pages keep their ids)">⟳▶</button>` : '') +
+      `<button class="nav-btn" data-needs="edit" onclick="_recResweepFrom('${_escHtml(f.stem)}')" title="Renumber from this page onward (earlier pages keep their ids)">⟳▶</button>` : '') +
       (f.locked ? ' <span title="hand-assigned id, kept by the sweep">🔒</span>' : '') +
     `</td></tr>`;
 }
@@ -574,9 +574,9 @@ function _recSugChip(r) {
   const tone = s.verdict === 'unsure' ? '#8a94a6' : '#c4b5fd';
   const what = s.verdict === 'unsure' ? 'unsure' : `${s.verdict} ` + (s.entity_id ? _recEntityLink(s.entity_id, s.entity_name, tone) : '');
   return `<span style="color:${tone};white-space:nowrap;" title="${_escHtml(`${s.stage} model ${s.model || ''} · ${s.reason || ''}`)}">🤖 ${what} ${s.confidence != null ? '(' + Number(s.confidence).toFixed(2) + ')' : ''}</span>` +
-    (s.verdict !== 'unsure' ? `<button class="nav-btn" onclick="_recAcceptOne(${r.id})" title="Accept this suggestion as your decision">✓</button>` : '') +
-    (s.verdict !== 'new' ? `<button class="nav-btn" onclick="_recDecide(${r.id},'new')" title="No: this record is a NEW entity (mint it now)">＋ new</button>` : '') +
-    `<button class="nav-btn" onclick="_recAcceptOne(${r.id}, true)" title="Dismiss this suggestion and decide from the candidates">✕</button>`;
+    (s.verdict !== 'unsure' ? `<button class="nav-btn" data-needs="edit" onclick="_recAcceptOne(${r.id})" title="Accept this suggestion as your decision">✓</button>` : '') +
+    (s.verdict !== 'new' ? `<button class="nav-btn" data-needs="edit" onclick="_recDecide(${r.id},'new')" title="No: this record is a NEW entity (mint it now)">＋ new</button>` : '') +
+    `<button class="nav-btn" data-needs="edit" onclick="_recAcceptOne(${r.id}, true)" title="Dismiss this suggestion and decide from the candidates">✕</button>`;
 }
 
 async function _recAcceptOne(gid, dismiss = false) {
@@ -735,7 +735,7 @@ async function _recCandidates(gid, q) {
       : (k.crop && k.crop.stem ? `<span class="rs-clk" style="color:#93c5fd;cursor:pointer;" onclick="_recOpenOther('${_escHtml(k.crop.folder)}','${_escHtml(k.crop.stem)}')">${_escHtml(ls.source || '')} · ${_escHtml(k.crop.stem)}</span>` : '');
     const isCur = cur && curCanon === k.id;
     const mergeBtn = cur && !isCur
-      ? ` <button class="nav-btn" onclick="_recMerge(${gid},'${_escHtml(curCanon)}','${_escHtml(k.id)}')" title="This record's entity ${_escHtml(curCanon)} and ${_escHtml(k.id)} are ONE firm: the lower id survives, the other is marked duplicate_of it (its slices and names fold into the survivor; undo in the entity browser)">⊕ merge</button>`
+      ? ` <button class="nav-btn" data-needs="edit" onclick="_recMerge(${gid},'${_escHtml(curCanon)}','${_escHtml(k.id)}')" title="This record's entity ${_escHtml(curCanon)} and ${_escHtml(k.id)} are ONE firm: the lower id survives, the other is marked duplicate_of it (its slices and names fold into the survivor; undo in the entity browser)">⊕ merge</button>`
       : '';
     html += `<tr style="${isCur ? 'background:#12224a;' : ''}">` +
       `<td style="white-space:nowrap;" title="raw similarity ${k.score}${k.boost ? ' + boost ' + k.boost + ' (' + (k.boost_why || []).join(', ') + ')' : ''} · via ${_escHtml(k.via || '')} “${_escHtml(k.matched || '')}”">` +
@@ -744,15 +744,15 @@ async function _recCandidates(gid, q) {
         ((k.aliases || []).length ? `<div style="color:#667;font-size:10px;">${_escHtml(k.aliases.join(' · '))}</div>` : '') + `</td>` +
       `<td style="color:#8a94a6;">${_escHtml(facts)}${k.seat_agree === false ? ' <span style="color:#f87171;" title="the record\'s seat differs">seat≠</span>' : ''}${k.year_agree === false ? ' <span style="color:#f87171;" title="the record\'s founding year differs">year≠</span>' : ''}${k.founded_after_seen ? ` <span style="color:#fbbf24;" title="the record says it was founded after this candidate was already listed in ${k.first_seen}: a re-foundation or a change of legal form, or a different firm">founded after ${k.first_seen}</span>` : ''}</td>` +
       `<td style="white-space:nowrap;color:#8a94a6;">${ls.as_of ?? ''} ${_escHtml(ls.source || '')}${k.n_slices > 1 ? ` (${k.n_slices} slices)` : ''}<div>${crop}</div></td>` +
-      `<td style="white-space:nowrap;"><button class="nav-btn" onclick="_recDecide(${gid},'same','${_escHtml(k.id)}')" title="This record IS this entity: add a ${c.source_year ?? '?'} slice and the printed name as alias">= same</button>${mergeBtn}</td>` +
+      `<td style="white-space:nowrap;"><button class="nav-btn" data-needs="edit" onclick="_recDecide(${gid},'same','${_escHtml(k.id)}')" title="This record IS this entity: add a ${c.source_year ?? '?'} slice and the printed name as alias">= same</button>${mergeBtn}</td>` +
       `<td style="white-space:nowrap;"><select id="rec-edge-${gid}-${i}" style="font-size:10px;background:#0d1b35;color:#ccc;border:1px solid #333;"><option value="rename">rename</option><option value="merger">merger</option><option value="split">split</option><option value="legal_form">legal form</option><option value="successor">successor</option></select> ` +
-        `<button class="nav-btn" onclick="_recDecide(${gid},'successor','${_escHtml(k.id)}',document.getElementById('rec-edge-${gid}-${i}').value)" title="This record is a NEW entity that succeeds this one (typed edge from it)">→ successor</button></td>` +
+        `<button class="nav-btn" data-needs="edit" onclick="_recDecide(${gid},'successor','${_escHtml(k.id)}',document.getElementById('rec-edge-${gid}-${i}').value)" title="This record is a NEW entity that succeeds this one (typed edge from it)">→ successor</button></td>` +
       `</tr>`;
   });
   html += '</table>' +
     `<div style="display:flex;gap:8px;margin-top:6px;align-items:center;">` +
-      `<button class="nav-btn" onclick="_recDecide(${gid},'new')" title="None of these: mint a new entity from this record">＋ new entity</button>` +
-      (cur ? `<button class="nav-btn" onclick="_recDecide(${gid},'clear')" title="Drop the decision on this record (the authority file keeps what was written)">✕ clear decision</button>` : '') +
+      `<button class="nav-btn" data-needs="edit" onclick="_recDecide(${gid},'new')" title="None of these: mint a new entity from this record">＋ new entity</button>` +
+      (cur ? `<button class="nav-btn" data-needs="edit" onclick="_recDecide(${gid},'clear')" title="Drop the decision on this record (the authority file keeps what was written)">✕ clear decision</button>` : '') +
       `<span style="color:#556;font-size:10px;">same = slice on the entity · new = mint · successor = mint + typed edge from the chosen entity${cur ? ' · merge = this record\'s entity and the candidate are one firm (duplicate_of edge)' : ''}. Decisions are stored on the record's head fragment as human.</span>` +
     `</div></div>`;
   box.innerHTML = html;
@@ -815,7 +815,7 @@ async function _recWatchResolveJob(prog, fmt) {
       (c.error ? ` · ${c.error} error(s)` : '') + ` · ${Math.floor(el / 60)}m${String(el % 60).padStart(2, '0')}s` +
       (j.current ? ` · <span style="color:#667;">${_escHtml(j.current)}</span>` : '');
     if (j.state === 'running') {
-      if (prog) prog.innerHTML = line + ` <button class="nav-btn" onclick="_recStopResolveJob()" title="Stop after the current record; what is decided stays written">■ Stop</button>`;
+      if (prog) prog.innerHTML = line + ` <button class="nav-btn" data-needs="edit" onclick="_recStopResolveJob()" title="Stop after the current record; what is decided stays written">■ Stop</button>`;
       await sleep(2000);
       continue;
     }
