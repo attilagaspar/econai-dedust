@@ -1,10 +1,10 @@
 # Remote access & multi-user collaboration — plan
 
-**STATUS (2026-12-05): Phase B (multi-user) — step 1 (sign-in, the people
+**STATUS (2026-12-06): Phase B (multi-user) — step 1 (sign-in, the people
 list, adding people from the People window) is live on the Azure instance;
 steps 2–4 (activity log, roles, page warning) and project assignment are
 live there since 2026-12-05 (17:59 UTC); the editor's view-only lock is
-built and not deployed; see the Phase B section.
+live there since 2026-12-06 (10:19 UTC); see the Phase B section.
 Phase C is live on Azure.**
 
 **STATUS (2026-07-08): Phase A + A′ app-side work is IMPLEMENTED** (token guard
@@ -96,7 +96,8 @@ step 3 BUILT 2026-12-05 (roles: `app/identity.py`, the guard,
 2026-12-05 (page warning: `api_page_presence`, `static/js/presence.js`,
 `tests/test_presence.py`); project assignment BUILT 2026-12-05
 (`api_project_assign`, `tests/test_assignment.py`). Steps 2–4 and the
-assignment are not deployed yet.**
+assignment are deployed since 2026-12-05, the editor's view-only lock
+since 2026-12-06.**
 
 Wanted: colleagues and RAs get personal access, the instance knows who may
 do what, and it records who did what and when (who started the GPU server).

@@ -922,3 +922,6 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   the stored page again. The lock is a general part of
   `static/js/roles.js` (`DedustRoles.lock`, `onRefused`) that the editor
   switches on in `js/main.js`. 1 test more in `tests/test_roles.py`.
+- Dec 6 — **The editor's view-only lock deployed** to the Azure
+  instance (10:19 UTC; nobody had worked there for an hour, GPU server
+  off). People with an open editor tab reload once to get it.
