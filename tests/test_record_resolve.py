@@ -255,6 +255,45 @@ def test_module_helpers():
     assert rr.display_name("", {"other_names": ["plain"]}) == "plain"
 
 
+def test_facts_do_not_depend_on_the_order_the_sources_were_processed_in():
+    """A firm observed in 1882 (Arad, founded 1868) and 1887 (Temesvar, founded
+    1880 = the re-foundation). The 1884 volume is filled in afterwards: its
+    slice is ADDED last. What is shown and what agrees must be the same
+    whichever order the three slices sit in."""
+    s82 = {"as_of": 1882, "source": "v1882", "attrs": {"seat": "Arad", "founded": "1868", "legal_form": "szov."}}
+    s87 = {"as_of": 1887, "source": "v1887", "attrs": {"seat": "Temesvar", "founded": "1880", "legal_form": "r.-t."}}
+    s84 = {"as_of": 1884, "source": "v1884", "attrs": {"seat": "Arad"}}
+    in_order = {"attrs": {}, "slices": [s82, s84, s87]}
+    filled_in = {"attrs": {}, "slices": [s82, s87, s84]}
+    for ent in (in_order, filled_in):
+        # the value shown is the one nearest in time to the volume being resolved
+        assert rr.entity_facts(ent, 1892)["seat"] == "Temesvar"
+        assert rr.entity_facts(ent, 1892)["founded"] == "1880"
+        assert rr.entity_facts(ent, 1879)["seat"] == "Arad"
+        assert rr.entity_facts(ent)["seat"] == "Temesvar"                     # no year given: the latest
+        assert rr.slices_by_relevance(ent, 1892)[-1]["as_of"] == 1887
+        assert rr.slices_by_relevance(ent, 1883)[-1]["as_of"] == 1882         # 1882 and 1884 are equally near: the earlier
+        # a fact agrees when ANY observation agrees; the year is named when it is not the one shown
+        assert rr.fact_agrees(rr.seats_agree, "Temesvar", ent, "seat", 1892) == (True, None)
+        assert rr.fact_agrees(rr.seats_agree, "Arad", ent, "seat", 1892) == (True, 1884)
+        assert rr.fact_agrees(rr.years_agree, 1868, ent, "founded", 1892) == (True, 1882)
+        assert rr.fact_agrees(rr.seats_agree, "Pozsony", ent, "seat", 1892) == (False, None)
+        assert rr.fact_agrees(rr.seats_agree, None, ent, "seat", 1892) == (None, None)
+        assert rr.fact_agrees(rr.years_agree, 1868, {"attrs": {}, "slices": [s84]}, "founded", 1892) == (None, None)
+        b, why = rr.boost_for(ent, {"seat": "Arad", "founded": 1880, "legal_form": "szov."}, 1892)
+        assert b == rr.BOOST_SEAT + rr.BOOST_FOUNDED + rr.BOOST_FORM
+        assert why == ["seat (as in 1884)", "founded", "legal_form (as in 1882)"]
+    # the candidate list says the same for both orders
+    for ent in (in_order, filled_in):
+        e = {"id": "F1", "name": "Aradi bank", **ent}
+        c = rr.merge_candidates([("Aradi bank", "hu", [{"id": "F1", "score": 100.0, "matched": "Aradi bank"}])],
+                                {"F1": e}, {"seat": "Arad", "founded": 1868}, as_of=1892)[0]
+        assert c["facts"]["seat"] == "Temesvar" and c["last_slice"]["as_of"] == 1887
+        assert c["seat_agree"] is True and c["seat_agree_as_of"] == 1884
+        assert c["year_agree"] is True and c["year_agree_as_of"] == 1882
+        assert rr.decide3([c])[0] == "same"
+
+
 def test_bootstrap_never_matches_records_of_the_same_source(client, project, auth_dir):
     """A directory lists a firm once: within one source every record is a new
     entity, however similar the names — and the dry run says the same."""
@@ -334,6 +373,70 @@ def test_weighted_name_score_on_the_real_failure_pairs():
     assert sc("Krasznamegyei takarékpénztár", "Kraszna megyei takarékpénztár") >= 95
 
 
+def test_whole_name_search_scores_every_spelling_of_every_entity(auth_dir):
+    # many firms share the generic word; one is known under two spellings
+    towns = ["Adonyi", "Baáni", "Paksi", "Krassói", "Sárvári", "Győri", "Gyergyói", "Deési", "Bártfai",
+             "Esztergomi", "Érsekujvári", "Dárdai", "Csepregi", "Ráckevei", "Orosházi"] + [f"T{i}falvi" for i in range(150)]
+    data = json.loads((auth_dir / AUTH).read_text(encoding="utf-8"))
+    ents = [{"id": f"F{100 + i:06d}", "name": f"{t} takarékpénztár", "type": "firm", "aliases": [], "xref": {},
+             "attrs": {}, "slices": []} for i, t in enumerate(towns)]
+    ents += [{"id": "F000900", "name": "Orosházi központi takarékpénztár", "type": "firm", "aliases": [], "xref": {}, "attrs": {}, "slices": []},
+             {"id": "F000901", "name": "Csepregi takarékpénztár részvénytársaság", "type": "firm", "xref": {}, "attrs": {}, "slices": [],
+              "aliases": [{"name": "Répce vidéki takarékpénztár", "lang": "hu", "source": "compass_1882"}]},
+             {"id": "F000902", "name": "Ráckezvei népbank-szövetkezet", "type": "firm", "aliases": [], "xref": {}, "attrs": {}, "slices": []},
+             # merged into F000901: its names count for the survivor
+             {"id": "F000903", "name": "Répczevidéki takarékpénztár Csepreg", "type": "firm", "aliases": [], "xref": {}, "attrs": {}, "slices": []}]
+    data["entities"] += ents
+    data["edges"].append({"from": "F000903", "to": "F000901", "type": "duplicate_of"})
+    (auth_dir / AUTH).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8"); srv._AUTH_CACHE.clear()
+    index = srv._load_authority(AUTH)
+    canon = index["canonical"]
+
+    def every_key(q, k):
+        best = {}
+        for c in index["pool_all"]:
+            s = srv._auth_whole_name_score(q, c["raw"], index)
+            cid = canon.get(c["id"], c["id"])
+            if s >= srv._AUTH_NAMES_MIN and s > best.get(cid, -1.0):
+                best[cid] = s
+        return sorted(best.items(), key=lambda kv: -kv[1])[:k]
+
+    queries = ["Répczvidéki takarékpénztár Csepregen", "Ráczkevei népbank mint szövetkezet", "Orosházi takarékpénztár",
+               "Takarékpénztár", "Marmarosszigeti takarékpénztár", "Galántaer Sparcassa", "T7falvi takarék pénztár",
+               "Pesti Henger-Malom", "Krasso i takarékpénztár r.-t.", "Csepregi", "xyz", ""]
+    for q in queries:
+        got = srv._authority_match_names(q, 500, AUTH)
+        assert sorted((c["id"], c["score"]) for c in got) == sorted(every_key(q, 500)), q
+        assert [c["score"] for c in got] == sorted((c["score"] for c in got), reverse=True)
+    top = srv._authority_match_names("Répczvidéki takarékpénztár Csepregen", 3, AUTH)[0]
+    assert top["id"] == "F000901" and top["score"] >= 70, top      # found through the merged spelling, as the survivor
+    top = srv._authority_match_names("Répce-vidéki takarékpénztár", 3, AUTH)[0]
+    assert (top["id"], top["score"], top["matched"]) == ("F000901", 100.0, "Répce vidéki takarékpénztár")   # an alias counts
+    assert srv._authority_match_names("Ráczkevei népbank mint szövetkezet", 3, AUTH)[0]["id"] == "F000902"
+    assert len(srv._authority_match_names("Takarékpénztár", 5, AUTH)) == 5
+    # a name added to the pool while a batch runs is found at once
+    e = {"id": "F000950", "name": "Nagy-Szent-Miklósi népbank", "type": "firm", "aliases": [], "xref": {}, "attrs": {}, "slices": []}
+    srv._auth_index_add_entity(index, data, e)
+    assert srv._authority_match_names("Nagyszentmiklósi népbank", 3, AUTH)[0]["id"] == "F000950"
+    for q in queries + ["Nagyszentmiklósi népbank"]:
+        got = srv._authority_match_names(q, 500, AUTH)
+        assert sorted((c["id"], c["score"]) for c in got) == sorted(every_key(q, 500)), q
+
+
+def test_a_record_finds_its_entity_by_a_spelling_the_rough_search_passes_over(client, project, auth_dir):
+    ann = PROJECTS_ROOT / project / "annotations"
+    _page(ann, "p2", [_sh("firm", 100, 100, 900, 300, group_id=4,
+                          structured=_structured(name_hu="Répczvidéki takarékpénztár Csepregen", seat="Csepreg", founded=1872))])
+    data = _auth(auth_dir)
+    data["entities"] += [{"id": f"F{100 + i:06d}", "name": f"T{i}falvi takarékpénztár", "type": "firm", "aliases": [],
+                          "xref": {}, "attrs": {}, "slices": []} for i in range(150)]
+    data["entities"].append({"id": "F000901", "name": "Répce vidéki takarékpénztár", "type": "firm", "aliases": [], "xref": {},
+                             "attrs": {"seat": "Csepreg", "founded": 1872}, "slices": []})
+    (auth_dir / AUTH).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8"); srv._AUTH_CACHE.clear()
+    d = client.get(f"/api/project/{project}/records/candidates", params={"gid": 4}).json()
+    assert d["candidates"][0]["id"] == "F000901" and d["candidates"][0]["score"] >= 70, d["candidates"][:2]
+
+
 def test_seat_and_year_agreement_are_lenient_but_not_blind():
     assert rr.seats_agree("Bártfa", "Bartfa") is True
     assert rr.seats_agree("B.-Csaba", "Békés-Csaba") is True
@@ -370,6 +473,11 @@ def test_decision_tiers():
     assert rr.decide3([c(90, True, True, ranked=112), {"id": "F2", "score": 89, "ranked": 110}])[2] is True   # ambiguous
     assert rr.decide3([c(88, True, True)]) == ("same", "good name, no fact contradicts", False)
     assert rr.decide3([dict(c(100, True, True), court_agree=False)])[2] is False   # another court: another entry
+    # ranked first on its facts with too different a name, before one with a close name: a question, not a new entity
+    assert rr.decide3([c(58, True, True, ranked=80), {"id": "F2", "score": 73, "ranked": 73}]) == (
+        "open", "name too different, but another candidate has a close name", True)
+    assert rr.decide3([c(58, True, True, ranked=80), {"id": "F2", "score": 66, "ranked": 66}])[2] is False
+    assert rr.decide3([c(58, True, True, ranked=80), {"id": "F2", "score": 73, "ranked": 73, "court_agree": False}])[2] is False
 
 
 def test_mint_unmatched_leaves_a_held_back_candidate_open(client, project, auth_dir):

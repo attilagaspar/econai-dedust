@@ -355,8 +355,14 @@ only ever written by a person.
   (`source_year`). `GET …/records/candidates?gid=` ranks entities for one
   record from its identity object (name_hu / name_de / other names as
   queries; seat, founding year, county, legal form as soft boosts) or its
-  first line of text, with each candidate's facts, last slice and the crop
-  of the record it came from. `POST …/records/resolve` writes one decision:
+  first line of text, with each candidate's facts, nearest listing and the
+  crop of the record it came from. Candidates are searched over **every
+  spelling of every entity** with the rarity-weighted whole-name score
+  (`_authority_match_names`, exact, through a token map), joined with the
+  rough character search; an entity's facts are those of its listing
+  **nearest in time** to the source, and seat / founding year agree when
+  **any** of its listings agrees ("seat as in 1877"), whatever order the
+  source years were processed in (plan 13 §4c). `POST …/records/resolve` writes one decision:
   **same** (slice + printed-name alias on the entity), **new** (mint),
   **successor** (mint + typed edge from the predecessor), clear; the mark
   sits on the record's head fragment as `authority` with `outcome` and
@@ -364,7 +370,8 @@ only ever written by a person.
   (`POST …/resolve-records`): unambiguous matches at/above a floor → same
   (auto); **mint unmatched** makes new entities of the records with no
   plausible candidate and leaves open those whose candidate was held back
-  as unsure (never a duplicate by default); **↩ Undo automatic resolution**
+  as unsure (never a duplicate by default; also when a candidate with a
+  close name stands behind one ranked first on its facts); **↩ Undo automatic resolution**
   (`POST …/resolve-records/undo`, dry run by default) takes a project's
   automatic run back out of the pages and the authority file (marks,
   slices, added aliases, minted entities; the earlier state is zipped into

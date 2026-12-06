@@ -1,6 +1,6 @@
 # 13. Cross-source entity linkage — the firm authority as first instance
 
-**Status (2026-11-11): E1, E1b, E1c, E3, E4 (scorer + tiers), E5 BUILT.** Live on the Compass instance: 805 entities minted from 1877, 1882 resolved against them. The model judge (§2.3) is built: decision model (Microsoft-Decision-1 via System One) on facts, vision model on crops for the hedged rest, suggestions confirmed in the record browser. Next: the sequence prior, E6 export. The gold set (E2) accrues from the user's decisions in the browser. Discussed and agreed with
+**Status (2026-12-06): E1, E1b, E1c, E3, E4 (scorer + tiers), E5 BUILT; facts compared with every listing of an entity and names searched over every spelling of every entity (§4c).** Live on the Compass instance: 805 entities minted from 1877, 1882 resolved against them. The model judge (§2.3) is built: decision model (Microsoft-Decision-1 via System One) on facts, vision model on crops for the hedged rest, suggestions confirmed in the record browser. Next: the sequence prior, E6 export. The gold set (E2) accrues from the user's decisions in the browser. Discussed and agreed with
 Attila on 2026-11-10. Builds on the authority system (05 §authority), the
 temporal authority schema (03: slices), the P12 entity index (07) and the
 Phase H records (09 §H5). First instance: firms across the Compass volumes.
@@ -225,6 +225,51 @@ entry per firm per directory), and records are scored on the whole name.
 The faulty run was reset (authority restored, marks dropped) and redone.
 
 The first 1882 run then showed the second flaw: a plain whole-name ratio still rated 'Adonyi takarékpénztár' against 'Baáni takarékpénztár' at 88, since the shared generic word dominates the characters. Names are now scored with tokens weighted by rarity across the authority, and the decision is tiered: sure / good / weak name against seat and founding-year agreement (the corroboration rule of §2.3). The 1882 run was undone and redone.
+
+## 4c. Lessons from the third source year (2026-12-06)
+
+Once an entity holds listings from two source years, three assumptions of
+the first build stopped holding. All three fixes are general.
+
+**Facts: every listing counts, the nearest in time is shown.** An entity's
+seat, founding year, county and legal form were those of the slice added
+last, so they depended on the order the sources were processed in, and a
+record was compared with one listing only. Two listings of one entity
+often disagree (a misreading, a move, a re-foundation). Now the facts
+shown for a candidate are those of the slice nearest in time to the source
+being resolved (`entity_facts(entity, as_of)`, `slices_by_relevance`; at
+the same distance the earlier year), and seat and founding year agree when
+ANY listing agrees (`fact_agrees`); the candidate says which year agreed
+when it is not the one shown (`seat_agree_as_of`, `year_agree_as_of`, in
+the browser "seat as in 1877"). A source year processed out of order (a
+year in between, filled in later) now gives the same facts as in order.
+
+**Names: every spelling of every entity is scored on the whole name.** The
+candidate search was the cell matcher (`_authority_match`): a character
+ratio over all keys that keeps a limited number of keys and one spelling
+per entity; the whole-name score (§4b) then saw only that spelling. A name
+whose distinguishing word is misspelled or written apart could fall out of
+that list while names sharing a generic word stayed in, and the record was
+minted as a new entity although the entity existed. `_authority_match_names`
+now finds candidates with the whole-name score itself over all names and
+aliases, and its list is joined with the rough one. It is exact (the same
+result as scoring every key) without scoring every key: keys are reached
+through a map from tokens and joined adjacent pairs to the spellings
+holding them, an upper bound of the score is computed from the tokens that
+can match, and only keys whose bound reaches 40 are scored. The map is
+built on first use and follows the pool while a batch adds names.
+
+**Decision: no new entity while any candidate has a close name.** The
+decision looked only at the candidate ranked first by name + facts. With
+more candidates found, one with agreeing facts and too different a name
+can stand before one whose name is in the WEAK tier; the record is then
+held back ("name too different, but another candidate has a close name"),
+not minted. The batch reads 8 candidates per record for this, not 3.
+
+Measured on a source year of 1,376 records against 1,004 entities (dry
+runs on a copy): 48 records decided differently, none from "held back" to
+"new"; 2 would-be duplicates matched, 1 held-back record accepted, 45
+records held back for a human instead of minted; same run time.
 
 ## 5. Decisions (taken 2026-11-10)
 

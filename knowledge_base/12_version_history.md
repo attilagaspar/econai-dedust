@@ -925,3 +925,18 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
 - Dec 6 — **The editor's view-only lock deployed** to the Azure
   instance (10:19 UTC; nobody had worked there for an hour, GPU server
   off). People with an open editor tab reload once to get it.
+- Dec 6 — **Record resolution: every listing and every spelling of an
+  entity counts** (plan 13 §4c). Facts: a candidate's seat, founding year,
+  county and legal form are those of its slice nearest in time to the
+  source being resolved, and seat / founding year agree when any listing
+  agrees (`slices_by_relevance`, `entity_facts(entity, as_of)`,
+  `fact_agrees` in `app/record_resolve.py`; the browser's column is
+  "nearest listing" and says "seat as in 1877"); the result no longer
+  depends on the order the source years were processed in. Names:
+  `_authority_match_names` in `app/server.py` scores every name and alias
+  of every entity with the whole-name score, exactly, through a token map
+  with an upper bound; `_record_candidates` joins it with the rough
+  search. Decision: `decide3` holds a record back when the candidate
+  ranked first has too different a name but another has a close one; the
+  batch reads 8 candidates per record. 3 tests more in
+  `tests/test_record_resolve.py`.

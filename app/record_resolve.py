@@ -216,11 +216,34 @@ def folio_agrees(ident: dict, entity: dict):
     return int(rn["folio"]) in held
 
 
-def entity_facts(entity: dict) -> dict:
-    """seat / county / founded / legal_form of an entity, from its latest
-    slice's attrs (falling back through earlier slices and top-level attrs)."""
+def slices_by_relevance(entity: dict, as_of=None) -> list:
+    """The entity's slices from the least to the most relevant for a record
+    of the year `as_of`: the slice nearest in time comes last (at the same
+    distance the earlier year, then the one added later). Without `as_of`
+    the latest year comes last. Slices without a year come first. The order
+    the sources were PROCESSED in plays no part: filling in a year between
+    two resolved ones changes nothing for the years around it."""
+    ref = _year(as_of)
+
+    def key(pair):
+        i, sl = pair
+        y = _year(sl.get("as_of"))
+        if y is None:
+            return (0, 0, 0, i)
+        if ref is None:
+            return (1, y, 0, i)
+        return (1, -abs(y - ref), 1 if y <= ref else 0, i)
+    return [sl for _i, sl in sorted(enumerate(entity.get("slices") or []), key=key)]
+
+
+def entity_facts(entity: dict, as_of=None) -> dict:
+    """seat / county / founded / legal_form / court of an entity as ONE
+    value each: from the slice nearest in time to `as_of` that states it
+    (see `slices_by_relevance`), falling back through the other slices and
+    the top-level attrs. This is what is shown; whether a record's fact
+    agrees is asked of every observation (`fact_agrees`)."""
     facts = {}
-    layers = [entity.get("attrs") or {}] + [sl.get("attrs") or {} for sl in (entity.get("slices") or [])]
+    layers = [entity.get("attrs") or {}] + [sl.get("attrs") or {} for sl in slices_by_relevance(entity, as_of)]
     for layer in layers:
         for k in ("seat", "county", "founded", "legal_form", "court"):
             if layer.get(k) not in (None, ""):
@@ -228,21 +251,56 @@ def entity_facts(entity: dict) -> dict:
     return facts
 
 
-def boost_for(entity: dict, ident: dict) -> tuple:
-    """(boost, reasons) comparing the record's identity with the entity's facts."""
+def fact_agrees(same, value, entity: dict, key: str, as_of=None) -> tuple:
+    """(agrees, year) for a record's `value` of the fact `key` against EVERY
+    observation of the entity (its slices and top-level attrs): a firm that
+    moved, or whose founding year is printed as the re-foundation in one
+    volume, is still itself. `same(a, b)` answers True / False / None.
+
+    agrees: True when any observation agrees, False when the entity states
+    the fact and none agrees, None when either side is silent. year: the
+    year of the agreeing observation when it is NOT the value shown by
+    `entity_facts` (so the reader can be told "as in 1877"), else None."""
+    if value in (None, ""):
+        return None, None
+    shown = entity_facts(entity, as_of).get(key)
+    verdict = None
+    obs = [(sl.get("attrs") or {}, _year(sl.get("as_of"))) for sl in reversed(slices_by_relevance(entity, as_of))]
+    obs.append((entity.get("attrs") or {}, None))
+    for attrs, year in obs:                      # most relevant first
+        v = attrs.get(key)
+        if v in (None, ""):
+            continue
+        r = same(value, v)
+        if r:
+            return True, (None if same(value, shown) else year)
+        if r is False:
+            verdict = False
+    return verdict, None
+
+
+def _same_text(a, b):
+    na, nb = _norm(a), _norm(b)
+    if not na or not nb:
+        return None
+    return na == nb
+
+
+def boost_for(entity: dict, ident: dict, as_of=None) -> tuple:
+    """(boost, reasons) comparing the record's identity with the entity's
+    facts: seat, founding year, county and legal form against every
+    observation (`fact_agrees`), the court against the one nearest in time."""
     if not ident or not entity:
         return 0.0, []
-    f = entity_facts(entity)
     b, why = 0.0, []
-    if seats_agree(ident.get("seat"), f.get("seat")):
-        b += BOOST_SEAT; why.append("seat")
-    if years_agree(ident.get("founded"), f.get("founded")):
-        b += BOOST_FOUNDED; why.append("founded")
-    if ident.get("county") and f.get("county") and _norm(ident["county"]) == _norm(f["county"]):
-        b += BOOST_COUNTY; why.append("county")
-    if ident.get("legal_form") and f.get("legal_form") and _norm(ident["legal_form"]) == _norm(f["legal_form"]):
-        b += BOOST_FORM; why.append("legal_form")
-    if courts_agree(ident.get("court"), f.get("court")):
+    for key, same, pts, label in (("seat", seats_agree, BOOST_SEAT, "seat"),
+                                  ("founded", years_agree, BOOST_FOUNDED, "founded"),
+                                  ("county", _same_text, BOOST_COUNTY, "county"),
+                                  ("legal_form", _same_text, BOOST_FORM, "legal_form")):
+        ok, year = fact_agrees(same, ident.get(key), entity, key, as_of)
+        if ok:
+            b += pts; why.append(f"{label} (as in {year})" if year else label)
+    if courts_agree(ident.get("court"), entity_facts(entity, as_of).get("court")):
         b += BOOST_COURT; why.append("court")
     return b, why
 
@@ -318,7 +376,8 @@ def founded_after_seen(ident: dict, entity: dict):
 def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
                      rescore=None, exclude_source: str | None = None, own_gid=None,
                      members: dict | None = None, cited: set | None = None,
-                     keyed: set | None = None, pointed: set | None = None) -> list:
+                     keyed: set | None = None, pointed: set | None = None,
+                     as_of=None) -> list:
     """Union of the matcher's candidate lists (one per query), best score per
     entity, blocking boosts applied for ranking; `score` is the string
     similarity (re-scored by `rescore(query, matched)` when given — the
@@ -330,7 +389,14 @@ def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
     candidate — so a bootstrap mints every record, and a dry run says what
     the real run does. Candidates are survivors (the matcher collapses
     duplicates), so the slices and facts looked at are the merged group's
-    (`members`, see `merged_entity`)."""
+    (`members`, see `merged_entity`).
+
+    `as_of` is the year of the source being resolved: the facts shown and
+    `last_slice` are those of the entity's slice nearest to it in time,
+    whatever order the sources were processed in; seat and founding year
+    agree when ANY observation of the entity agrees (`fact_agrees`), and
+    `seat_agree_as_of` / `year_agree_as_of` name the year when that is not
+    the one shown."""
     best: dict = {}
     for q, lang, cands in per_query:
         for c in cands:
@@ -348,7 +414,7 @@ def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
     out = []
     for cid, c in best.items():
         ent = merged_entity(raw_by_id, members, cid)
-        b, why = boost_for(ent, ident)
+        b, why = boost_for(ent, ident, as_of)
         if cited and cid in cited:            # the row cites the issue this entity was printed in
             b += BOOST_ISSUE; why.append("cited issue")
         is_keyed = bool(keyed and cid in keyed)
@@ -357,14 +423,16 @@ def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
         is_pointed = bool(pointed and cid in pointed)
         if is_pointed:                        # "Lásd az előbbi bejegyzést": the entry printed above
             b += BOOST_KEY; why.append("cites the entry above")
-        facts = entity_facts(ent)
-        slices = ent.get("slices") or []
+        facts = entity_facts(ent, as_of)
+        slices = slices_by_relevance(ent, as_of)
         last = slices[-1] if slices else {}
+        seat_ok, seat_year = fact_agrees(seats_agree, ident.get("seat"), ent, "seat", as_of)
+        year_ok, year_year = fact_agrees(years_agree, ident.get("founded"), ent, "founded", as_of)
         out.append({**c, "boost": b, "boost_why": why, "ranked": c["score"] + b,
                     "keyed": is_keyed, "pointed": is_pointed,
                     "facts": facts, "n_slices": len(slices),
-                    "seat_agree": seats_agree(ident.get("seat"), facts.get("seat")),
-                    "year_agree": years_agree(ident.get("founded"), facts.get("founded")),
+                    "seat_agree": seat_ok, "seat_agree_as_of": seat_year,
+                    "year_agree": year_ok, "year_agree_as_of": year_year,
                     "court_agree": courts_agree(ident.get("court"), facts.get("court")),
                     "folio_agree": folio_agrees(ident, ent),
                     "first_seen": first_seen(ent),
@@ -393,12 +461,14 @@ def decide3(cands: list, floor: float = GOOD_NAME, margin: float = 5.0) -> tuple
     both on the name and after the boosts (a boosted wrong candidate must
     not cloud a clear name).
 
-    `held_back` is True for an open record whose best candidate may still
+    `held_back` is True for an open record one of whose candidates may still
     be the same entity: the name is at least in the WEAK tier but a fact
-    contradicts or is missing, or the runner-up is too close. Such a record
-    is a question for a human, not a new entity. It is False when there is
-    no candidate, the name is too different, or the court / registry
-    position says it is another entry."""
+    contradicts or is missing, or the runner-up is too close, or the
+    top-ranked candidate (facts agree, name too different) stands before
+    another whose name is in the WEAK tier. Such a record is a question
+    for a human, not a new entity. It is False when there is no candidate,
+    no candidate's name is close enough, or the court / registry position
+    says it is another entry."""
     if not cands:
         return "open", "no candidate", False
     best = cands[0]
@@ -426,6 +496,11 @@ def decide3(cands: list, floor: float = GOOD_NAME, margin: float = 5.0) -> tuple
             return "open", "weak name, not corroborated", True
         verdict, reason = "same", "weak name corroborated by seat and year"
     else:
+        # the candidate ranked first by name + facts has too different a name;
+        # one ranked below it may carry the name: never a new entity then
+        if any(c.get("score", 0.0) >= weak and c.get("court_agree") is not False
+               and c.get("folio_agree") is not False for c in cands[1:]):
+            return "open", "name too different, but another candidate has a close name", True
         return "open", "name too different", False
     if len(cands) > 1:
         gap_raw = sc - cands[1].get("score", 0.0)

@@ -10779,30 +10779,29 @@ def _records_resolve_ctx(name: str):
     return cfg, label, mode, project_dir(name) / "annotations", fname, cfg.get("source_year")
 
 
-def _auth_whole_name_score(q: str, matched: str, index: dict) -> float:
-    """Whole-name similarity for record resolution, weighted by token
-    rarity: both strings folded and stripped of the authority's phrases
-    (legal forms); each token of the shorter side is matched to its most
-    similar token on the other side (fuzzy, so Bartfai ~ Bártfai), and the
-    score is the matched weight over the mean total weight, weights = idf
-    from the index. "Adonyi takarékpénztár" vs "Baáni takarékpénztár" ≈ 20;
-    "Deési takarékpénztár" vs "Déési takarékpénztár" = 100."""
-    strip = index.get("strip") or set()
-    ph = index.get("fold_phrases") or ()
-    a = _auth_strip_status(_auth_fold(q), strip, ph).split()
-    b = _auth_strip_status(_auth_fold(matched), strip, ph).split()
-    if not a or not b:
-        return 0.0
-    if a == b:
-        return 100.0
-    idf, unk = index.get("idf") or {}, index.get("idf_unknown") or 1.0
-    w = lambda t: idf.get(t, unk)
+def _auth_name_tokens(folded: str, index: dict) -> list:
+    """The tokens the whole-name score compares: a folded string with the
+    authority's phrases (legal forms) and trailing status tokens dropped."""
+    return _auth_strip_status(folded, index.get("strip") or set(), index.get("fold_phrases") or ()).split()
+
+
+def _auth_token_sim():
+    """Similarity of two tokens, 0..1."""
     try:
         from rapidfuzz import fuzz
-        sim = lambda x, y: fuzz.ratio(x, y) / 100.0
+        return lambda x, y: fuzz.ratio(x, y) / 100.0
     except ImportError:
         import difflib
-        sim = lambda x, y: difflib.SequenceMatcher(None, x, y).ratio()
+        return lambda x, y: difflib.SequenceMatcher(None, x, y).ratio()
+
+
+def _whole_name_score_tokens(a: list, b: list, w, sim) -> float:
+    """`_auth_whole_name_score` on two token lists; `w(token)` is the
+    token's weight, `sim(x, y)` the similarity of two tokens."""
+    if not a or not b:
+        return 0.0
+    if list(a) == list(b):
+        return 100.0
     short, long_ = (a, b) if len(a) <= len(b) else (b, a)
     # units on the long side: single tokens, and adjacent pairs joined —
     # Hungarian writes compounds together or apart ("Marmarosszigeti" /
@@ -10829,6 +10828,168 @@ def _auth_whole_name_score(q: str, matched: str, index: dict) -> float:
     return round(100.0 * (m_short / t_short + m_long / t_long) / 2.0, 1)
 
 
+def _auth_whole_name_score(q: str, matched: str, index: dict) -> float:
+    """Whole-name similarity for record resolution, weighted by token
+    rarity: both strings folded and stripped of the authority's phrases
+    (legal forms); each token of the shorter side is matched to its most
+    similar token on the other side (fuzzy, so Bartfai ~ Bártfai), and the
+    score is the matched weight over the mean total weight, weights = idf
+    from the index. "Adonyi takarékpénztár" vs "Baáni takarékpénztár" ≈ 20;
+    "Deési takarékpénztár" vs "Déési takarékpénztár" = 100."""
+    a = _auth_name_tokens(_auth_fold(q), index)
+    b = _auth_name_tokens(_auth_fold(matched), index)
+    idf, unk = index.get("idf") or {}, index.get("idf_unknown") or 1.0
+    return _whole_name_score_tokens(a, b, lambda t: idf.get(t, unk), _auth_token_sim())
+
+
+# ── Whole-name search over every spelling of every entity ───────────────────
+# `_authority_match` ranks by character similarity, keeps a limited number
+# of keys and one spelling per entity; the whole-name score then sees only
+# that spelling. A name whose distinguishing word is misspelled or written
+# apart can fall out of that list while dozens of names sharing a generic
+# word stay in it, and the record is then minted as a new entity although
+# the entity exists. This search finds candidates with the whole-name score
+# itself, on all names and aliases, without scoring every key: a key can
+# only score when one of its tokens (or two adjacent ones joined) is at
+# least 80% similar to a token of the query, so the keys are reached
+# through a token map, an upper bound of the score is computed from the
+# tokens that can match, and only keys whose bound reaches the floor are
+# scored.
+
+_AUTH_NAMES_MIN = 40.0     # below this a name cannot matter: no tier accepts it and no boost lifts it to one
+_AUTH_NAME_LOCK = threading.Lock()
+
+
+def _auth_name_index(index: dict) -> dict:
+    """The token map of a loaded authority, built on first use and extended
+    when a batch adds names to the pool: every spelling as tokens with
+    their weights, and for every token and joined adjacent pair the
+    spellings that hold it."""
+    ni = index.get("name_index")
+    pool = index.get("pool_all") or []
+    if ni is not None and ni["n_pool"] == len(pool):
+        return ni
+    with _AUTH_NAME_LOCK:
+        ni = index.get("name_index") or {"keys": [], "post_tok": {}, "post_pair": {}, "vocab": [],
+                                         "units": set(), "seen": set(), "near": {}, "n_pool": 0}
+        idf, unk = index.get("idf") or {}, index.get("idf_unknown") or 1.0
+        n = len(pool)
+        keys, post_tok, post_pair = ni["keys"], ni["post_tok"], ni["post_pair"]
+        for c in pool[ni["n_pool"]:n]:
+            toks = tuple(_auth_name_tokens(c.get("fold") or "", index))
+            if not toks or (c["id"], toks) in ni["seen"]:
+                continue                          # the same spelling of the same entity twice
+            ni["seen"].add((c["id"], toks))
+            ws = tuple(idf.get(t, unk) for t in toks)
+            ki, nt = len(keys), len(toks)
+            keys.append((c, toks, ws, sum(ws)))
+            units = [(toks[j], 1 << j, post_tok) for j in range(nt)]
+            units += [(toks[j] + toks[j + 1], 3 << j, post_pair) for j in range(nt - 1)]
+            for u, mask, post in units:
+                post.setdefault(u, []).append((ki, mask, nt))
+                if u not in ni["units"]:
+                    ni["units"].add(u); ni["vocab"].append(u)
+        ni["n_pool"] = n
+        index["name_index"] = ni
+    return ni
+
+
+def _auth_near_units(ni: dict, u: str) -> list:
+    """The tokens and joined pairs of the authority's names that are at
+    least 80% similar to `u` (remembered; only units added since are
+    compared again)."""
+    vocab, near = ni["vocab"], ni["near"]
+    n0, out = near.get(u) or (0, [])
+    n = len(vocab)
+    if n0 < n:
+        new = vocab[n0:n] if n0 else vocab[:n]
+        try:
+            from rapidfuzz import process, fuzz
+            hits = [v for v, _s, _i in process.extract(u, new, scorer=fuzz.ratio, processor=None,
+                                                         score_cutoff=80, limit=None)]
+        except ImportError:
+            import difflib
+            hits = [v for v in new if v == u or difflib.SequenceMatcher(None, u, v).ratio() >= 0.8]
+        out = out + hits
+        if len(near) > 50000:
+            near.clear()
+        near[u] = (n, out)
+    return out
+
+
+def _authority_match_names(q: str, k: int = 24, name: Optional[str] = None,
+                           min_score: float = _AUTH_NAMES_MIN) -> list:
+    """Entities by whole-name score (`_auth_whole_name_score`), the best of
+    all their names and aliases counting: the `k` best that reach
+    `min_score`, in the shape `_authority_match` returns (`score` is the
+    whole-name score, `matched` the spelling that earned it). Exact: the
+    same result as scoring every key."""
+    index = _load_authority(name)
+    a = _auth_name_tokens(_auth_fold(q), index)
+    if not a:
+        return []
+    ni = _auth_name_index(index)
+    keys, post_tok, post_pair = ni["keys"], ni["post_tok"], ni["post_pair"]
+    idf, unk = index.get("idf") or {}, index.get("idf_unknown") or 1.0
+    w = lambda t: idf.get(t, unk)
+    wq = [w(t) for t in a]
+    tq, la = sum(wq), len(a)
+    cq: dict = {}     # key -> query tokens that can match (bit mask)
+    ck: dict = {}     # key -> key tokens that can match (bit mask)
+
+    def _cover(ki, qmask, kmask):
+        cq[ki] = cq.get(ki, 0) | qmask
+        ck[ki] = ck.get(ki, 0) | kmask
+
+    # the score matches the tokens of the shorter name to tokens or joined
+    # pairs of the longer one: token ~ token always, a query token ~ a key
+    # pair when the key is the longer, a query pair ~ a key token when the
+    # query is
+    for i, t in enumerate(a):
+        for v in _auth_near_units(ni, t):
+            for ki, mask, nt in post_tok.get(v, ()):
+                _cover(ki, 1 << i, mask)
+            for ki, mask, nt in post_pair.get(v, ()):
+                if la <= nt:
+                    _cover(ki, 1 << i, mask)
+    for i in range(la - 1):
+        for v in _auth_near_units(ni, a[i] + a[i + 1]):
+            for ki, mask, nt in post_tok.get(v, ()):
+                if la > nt:
+                    _cover(ki, 3 << i, mask)
+
+    def _wsum(ws, mask):
+        s, j = 0.0, 0
+        while mask:
+            if mask & 1:
+                s += ws[j]
+            mask >>= 1; j += 1
+        return s
+
+    canonical = index.get("canonical") or {}
+    sim = _auth_token_sim()
+    best: dict = {}   # entity id -> (score, pool entry)
+    for ki, qmask in cq.items():
+        c, toks, ws, tw = keys[ki]
+        if not tq or not tw:
+            continue
+        bound = 50.0 * (_wsum(wq, qmask) / tq + _wsum(ws, ck[ki]) / tw)
+        if bound + 0.05 < min_score:
+            continue
+        s = _whole_name_score_tokens(a, toks, w, sim)
+        if s < min_score:
+            continue
+        cid = canonical.get(c["id"], c["id"])   # a duplicate resolves to its survivor
+        cur = best.get(cid)
+        if not cur or (s, -_auth_via_rank(c["via"])) > (cur[0], -_auth_via_rank(cur[1]["via"])):
+            best[cid] = (s, c)
+    by_id = index["by_id"]
+    out = []
+    for cid, (s, c) in sorted(best.items(), key=lambda kv: (-kv[1][0], _auth_via_rank(kv[1][1]["via"]), kv[0]))[:k]:
+        out.append({**by_id.get(cid, {}), "score": s, "via": c["via"], "matched": c["raw"]})
+    return out
+
+
 def _rr_own_gid(rec: dict):
     """The record's own id (its slices on an entity are not 'another record')."""
     return rec.get("gid")
@@ -10850,12 +11011,16 @@ def _record_candidates(name: str, rec: dict, by_stem: dict, fname: str, k: int,
     queries = [(q, "search")] if q else _rr.queries_for(rec.get("name") or "", ident)
     index = _load_authority(fname)
     per_query = [(qq, lang, _authority_match(qq, None, None, max(k * 3, 24), fname)) for qq, lang in queries]
+    # ...and every spelling of every entity scored on the whole name: the
+    # rough search above ranks by characters and can leave the entity out
+    per_query += [(qq, lang, _authority_match_names(qq, max(k * 3, 24), fname)) for qq, lang in queries]
     if q:
         raw = index.get("raw_by_id") or {}
         ent = raw.get(q) or raw.get(q.upper())
         if ent:   # an entity id typed verbatim
             per_query.append((q, "id", [{"id": ent.get("id"), "score": 100.0, "via": "id", "raw": ent.get("name") or q}]))
-    kind = _record_kind(load_config(name))
+    cfg = load_config(name)
+    kind = _record_kind(cfg)
     raw = index.get("raw_by_id") or {}
     q0 = queries[0][0] if queries else (rec.get("name") or "")
 
@@ -10911,7 +11076,8 @@ def _record_candidates(name: str, rec: dict, by_stem: dict, fname: str, k: int,
                                  rescore=lambda q, m: _auth_whole_name_score(q, m, index),
                                  exclude_source=None if kind == "ledger" else name,
                                  own_gid=_rr_own_gid(rec),
-                                 members=index.get("members"), cited=cited, keyed=keyed, pointed=pointed)
+                                 members=index.get("members"), cited=cited, keyed=keyed, pointed=pointed,
+                                 as_of=cfg.get("source_year"))
     for c in cands:
         if not crops:          # the batch needs no crop locations (each lookup walks a project's records)
             break
@@ -11440,7 +11606,9 @@ def _resolve_records_run(name: str, body: ResolveRecordsBatch, job: dict | None 
             c = {"candidates": [], "identity": ident0, "kind": kind, "key_hits": 0}
             cands, best, verdict, reason, held = [], None, "open", "first entry at its registry position", False
         else:
-            c = _record_candidates(name, rec, by_stem, fname, 3, crops=False)
+            # 8, not only the two the decision compares: a candidate with a close
+            # name ranked below fact-boosted ones still holds the record back
+            c = _record_candidates(name, rec, by_stem, fname, 8, crops=False)
             cands = c["candidates"]
             best = cands[0] if cands else None
             verdict, reason, held = _rr.decide3(cands, body.accept_floor, body.margin)
