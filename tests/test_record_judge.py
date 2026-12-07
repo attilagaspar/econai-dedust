@@ -222,6 +222,51 @@ def test_record_without_candidates_is_suggested_new_without_a_call(client, proje
     assert sug["verdict"] == "new" and sug["stage"] == "rules" and sug["confidence"] == 0.7
 
 
+def test_a_busy_decision_model_is_asked_again(monkeypatch):
+    """429 / 5xx / no answer in time: asked again with a growing wait, four
+    tries at most; the error names the tries. Any other refusal is final at once."""
+    import requests
+    waits = []
+    monkeypatch.setattr(rj.time, "sleep", waits.append)
+    cfg = {"endpoint": "https://example.invalid", "model": "decision-1", "key": "k"}
+
+    def service(*answers):
+        left, calls = list(answers), []
+        def post(url, headers=None, timeout=None, json=None):
+            calls.append(timeout)
+            a = left.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            status, hdr = a if isinstance(a, tuple) else (a, {})
+            body = {"answers": {"ok": 1}} if status == 200 else {"detail": "server overloaded; retry later"}
+            return SimpleNamespace(status_code=status, headers=hdr, json=lambda: body,
+                                   text='{"detail":"server overloaded; retry later"}')
+        monkeypatch.setattr(requests, "post", post)
+        return calls
+
+    calls = service(429, requests.Timeout("slow"), (503, {"Retry-After": "1"}), 200)
+    assert rj.systemone(cfg, {}, {}) == {"answers": {"ok": 1}}
+    assert len(calls) == 4 and waits == [2.0, 5.0, 1.0]           # the service's own Retry-After wins
+
+    waits.clear()
+    calls = service(429, 429, 429, 429)
+    with pytest.raises(RuntimeError, match=r"HTTP 429.*server overloaded.*after 4 tries"):
+        rj.systemone(cfg, {}, {})
+    assert len(calls) == 4 and waits == [2.0, 5.0, 10.0]
+
+    waits.clear()
+    calls = service(400)                                          # a refusal is not asked again
+    with pytest.raises(RuntimeError, match="HTTP 400"):
+        rj.systemone(cfg, {}, {})
+    assert len(calls) == 1 and waits == []
+
+    monkeypatch.setattr(rj, "RETRY_BUDGET", 4.0)                  # a wait that would pass the time limit is not begun
+    calls = service(429, 429, 429, 429)
+    with pytest.raises(RuntimeError, match="after 2 tries"):
+        rj.systemone(cfg, {}, {})
+    assert len(calls) == 2
+
+
 def test_the_judge_run_shows_that_it_is_alive():
     """Screen: the judge asks one record per call, keeps a clock in the
     message line, logs each answer, and can be stopped."""

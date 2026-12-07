@@ -968,3 +968,9 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   and logs one line per record: suggestion, entity, confidence, stage
   and model, seconds. The Run button stops the run after the current
   record; three failed calls in a row end it. (`static/js/records.js`.)
+- Dec 7 — **Judge: a busy decision model is asked again.** A 429, a 5xx
+  or no answer in time is retried, four tries in all with waits of 2, 5
+  and 10 s (the service's own Retry-After when it names one), within
+  75 s for one record; the error then names the tries. Any other refusal
+  is final at once. (The vision call already retried twice through its
+  client library.) `app/record_judge.py`, 1 test more.

@@ -21,6 +21,7 @@ convention (13 §5.4: a changed name is a successor, not the same firm).
 from __future__ import annotations
 
 import os
+import time
 
 VERDICTS = ("same", "successor", "new", "unsure")
 EDGE_TYPES = ("rename", "merger", "split", "legal_form", "successor")
@@ -57,8 +58,17 @@ def _bearer() -> str:
     return DefaultAzureCredential().get_token("https://cognitiveservices.azure.com/.default").token
 
 
+RETRY_STATUS = (429, 500, 502, 503, 504)     # busy or briefly broken: worth another try
+RETRY_WAITS = (2.0, 5.0, 10.0)               # seconds before the 2nd, 3rd and 4th try
+RETRY_BUDGET = 75.0                          # all tries of one question stay under a proxy's time limit
+
+
 def systemone(cfg: dict, state, questions: dict, timeout: float = 60.0) -> dict:
-    """POST one System One request; returns the parsed answer document."""
+    """POST one System One request; returns the parsed answer document. A
+    busy or briefly failing service (429, 5xx, no answer in time) is asked
+    again, up to four tries in all with a growing wait (the service's own
+    Retry-After when it names one), as long as the whole stays within
+    RETRY_BUDGET seconds; any other refusal is final at once."""
     import requests
     if not cfg.get("endpoint"):
         raise RuntimeError("DEDUST_DECISION_ENDPOINT is not set (the Foundry resource URL)")
@@ -67,16 +77,38 @@ def systemone(cfg: dict, state, questions: dict, timeout: float = 60.0) -> dict:
         headers["api-key"] = cfg["key"]
     else:
         headers["Authorization"] = "Bearer " + _bearer()
-    r = requests.post(cfg["endpoint"] + SYSTEMONE_PATH, headers=headers, timeout=timeout,
-                      json={"model": cfg["model"], "state": state, "questions": questions})
-    if r.status_code != 200:
-        msg = r.text[:300]
+    started, tries, problem = time.monotonic(), 0, ""
+    while True:
+        tries += 1
+        left = RETRY_BUDGET - (time.monotonic() - started)
+        wait = None
         try:
-            msg = (r.json().get("error") or {}).get("message") or msg
-        except Exception:
-            pass
-        raise RuntimeError(f"decision model HTTP {r.status_code}: {msg}")
-    return r.json()
+            r = requests.post(cfg["endpoint"] + SYSTEMONE_PATH, headers=headers, timeout=max(5.0, min(timeout, left)),
+                              json={"model": cfg["model"], "state": state, "questions": questions})
+        except (requests.Timeout, requests.ConnectionError) as e:
+            problem = f"decision model did not answer ({type(e).__name__})"
+        else:
+            if r.status_code == 200:
+                return r.json()
+            msg = r.text[:300]
+            try:
+                msg = (r.json().get("error") or {}).get("message") or msg
+            except Exception:
+                pass
+            problem = f"decision model HTTP {r.status_code}: {msg}"
+            if r.status_code not in RETRY_STATUS:
+                raise RuntimeError(problem)
+            try:
+                wait = min(20.0, float((getattr(r, "headers", None) or {}).get("Retry-After")))
+            except (TypeError, ValueError):
+                wait = None
+        if tries > len(RETRY_WAITS):
+            break
+        wait = RETRY_WAITS[tries - 1] if wait is None else wait
+        if time.monotonic() - started + wait >= RETRY_BUDGET:
+            break
+        time.sleep(wait)
+    raise RuntimeError(f"{problem} (after {tries} tr{'y' if tries == 1 else 'ies'})")
 
 
 def no_candidate_verdict() -> dict:
