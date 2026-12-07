@@ -193,6 +193,52 @@ Review queue and page-status scoreboard shipped together. Editor: **⚡ Review**
    to SSH for file management (root-owned container files made `rm` painful).
    Endpoints: list / restore / purge + collision-rule tests.
 
+*Entity-linkage items added 2026-12-07 (from resolving a third source year;
+none built):*
+
+7. **Link two existing entities from the entity browser.** A typed line
+   (rename / merger / split / successor, with a year) can today be written
+   only from a record: *→ successor* in the record browser mints a new
+   entity and draws one line from the chosen candidate. Two cases have no
+   button: the second predecessor of a merger (A + B become C: only A → C
+   is written), and an absorption (A goes into B, B keeps its name: B's
+   record is *same*, and no record belongs to A that year). The endpoint
+   exists (`POST /api/authority/edge`); missing is a "link to another
+   entity" control next to *⊕ merge* (pick the other entity, the type, the
+   year), and a way to remove a line. *⊕ merge* (`duplicate_of`) is not a
+   substitute: it says the two ids are one entity.
+8. **Record browser: a continuation mark stays undoable under "unresolved
+   only".** Marking an open record's box as ⛓ continuation joins it to the
+   record above; when that record is resolved, the filter hides it, and the
+   only button that undoes the mark goes out of sight with it. Keep the
+   record that just received a box visible until the list is reloaded,
+   whatever the filter says (or put an Undo in the toast).
+9. **A second schema extends the record's JSON instead of replacing it.**
+   The head fragment
+   holds one `structured` object. Extracting with a second schema replaces
+   the first (same schema + overwrite off is skipped; a different schema is
+   never skipped). Two faults of today's behaviour: (a) the resolver and
+   the judge read the record's identity from that one object
+   (`identity_of(head.structured)`), so a content schema run over records
+   that are still open takes their identity away unless the new schema
+   carries the same name fields; (b) a hand-edited `data`
+   survives the re-run but is then labelled with the new schema's name.
+   Design (the user's, 2026-12-07): the record keeps ONE JSON; a query
+   with another schema is folded into it. Each schema owns the fields it
+   names: a run writes only those, every other field stays. Inside the
+   object a small note per schema says which fields it produced, with
+   which model and when (so "skip records that already have this schema"
+   and a re-run of one schema keep working, and the model's raw answer is
+   kept per schema). The hand-edited mark moves from the whole object to
+   the field. The editor checks each part against its own schema. Two
+   schemas naming the same field is an error, never a silent merge (the
+   user's decision, 2026-12-07): the run checks this before the first
+   model call and does not start, naming the field and the schema that
+   already owns it; a record met mid-run with such a field stops the run.
+   Saving a schema warns when it reuses a field of another schema of the
+   project. Re-running the SAME schema is not a clash: it replaces its own
+   fields, hand-edited ones excepted.
+
 ---
 
 ## P10. Learning diagnostics (added 2026-09-11) — **BUILT 2026-10-01 (items 1–6 + 8; 7 partial)**

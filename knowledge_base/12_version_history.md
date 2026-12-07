@@ -982,3 +982,4 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   projects without reading a page (project settings read once, not once
   per file), and `?authority=<file>` counts one authority's projects when
   the user opens it. Test updated in `tests/test_entities.py`.
+- **Dec 7 — Build list: three entity-linkage items** (docs only): `07_improvement_roadmap.md` P9 items 7–9, none built: link two existing entities from the entity browser (second predecessor of a merger, absorption); a continuation mark stays undoable under "unresolved only"; a second schema extends the record's one JSON instead of replacing it, and a field named by two schemas stops the run before it starts.
