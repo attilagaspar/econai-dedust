@@ -615,9 +615,21 @@ async function runJudgeRecords(sorted, {dryRun = false} = {}) {
     if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
     return d;
   };
+  // The message line carries a clock while a call is out: one call can take
+  // a minute, and a line that does not move looks stuck.
+  const bar = document.getElementById('batch-progress-bar'), barWrap = document.getElementById('batch-progress-bar-wrap');
+  const logEl = document.getElementById('batch-verbose-log'), runBtn = document.getElementById('batch-run-btn');
+  let clock = null, line = () => '';
+  const tick = () => { if (prog) prog.textContent = line(); };
+  const watch = (fn) => { line = fn; tick(); if (!clock) clock = setInterval(tick, 1000); };
+  const unwatch = () => { clearInterval(clock); clock = null; };
+  const log = (t) => { if (logEl) { logEl.style.display = ''; logEl.textContent += t + '\n'; logEl.scrollTop = logEl.scrollHeight; } };
+  let running = false;
   try {
-    if (prog) prog.textContent = 'Listing open records…';
+    const t0 = Date.now();
+    watch(() => `Listing the open records… ${_recDur(Date.now() - t0)}`);
     const plan = await post({...base, dry_run: true});
+    unwatch();
     const n = plan.items.length;
     const head = `${n} open record(s) to judge (${plan.counts.kept} already suggested, ${plan.counts.skipped} resolved)` +
       ` · stage 1 ${base.stage1 ? 'on (≥ ' + base.threshold + ')' : 'off'} · stage 2 ${base.stage2 ? base.vision_model : 'off'}`;
@@ -628,24 +640,74 @@ async function runJudgeRecords(sorted, {dryRun = false} = {}) {
     }
     if (!n) { showToast('Nothing to judge: ' + head, 6000); if (prog) prog.textContent = head; return plan; }
     if (!(await _batchConfirmInline(head + '\n\nSuggestions only — nothing is written to the authority file until you accept them.', '🤖 Judge'))) return null;
-    const ids = plan.items.map(i => i.id);
-    const CH = 3; let sug = 0, uns = 0, err = 0, tin = 0, tout = 0; const errs = [];
-    for (let k = 0; k < ids.length; k += CH) {
-      if (prog) prog.textContent = `Judging… ${k}/${ids.length} · ${sug} suggested, ${uns} unsure${err ? ', ' + err + ' error(s)' : ''}`;
-      const d = await post({...base, record_ids: ids.slice(k, k + CH), dry_run: false});
+    // one record per call: each answer shows as it arrives, and no call is long
+    const ids = plan.items.map(i => i.id), nameOf = new Map(plan.items.map(i => [i.id, i.name || '']));
+    let sug = 0, uns = 0, err = 0, tin = 0, tout = 0, k = 0, failedInARow = 0; const errs = [];
+    const started = Date.now(); let asked = started;
+    if (logEl) logEl.textContent = '';
+    if (barWrap) barWrap.style.display = '';
+    running = true; _batchRunning = true; _batchStop = false;
+    if (runBtn) runBtn.textContent = '■ Stop';
+    watch(() => {
+      const gone = Date.now() - started;
+      return `Judging ${Math.min(k + 1, ids.length)} of ${ids.length} · ${sug} suggested, ${uns} unsure${err ? ', ' + err + ' error(s)' : ''}\n` +
+        `running for ${_recDur(gone)}` + (k ? ` · about ${_recDur(gone / k * (ids.length - k))} left` : '') + '\n' +
+        (k < ids.length ? `now: record ${ids[k]} · ${nameOf.get(ids[k])} · asked ${_recDur(Date.now() - asked)} ago` : '') +
+        (_batchStop ? '\nstopping after this record…' : '');
+    });
+    for (k = 0; k < ids.length; k++) {
+      if (_batchStop) break;
+      asked = Date.now(); tick();
+      if (bar) bar.style.width = `${Math.round(100 * k / ids.length)}%`;
+      let d;
+      try { d = await post({...base, record_ids: [ids[k]], dry_run: false}); failedInARow = 0; }
+      catch (e) {
+        const m = `record ${ids[k]} · ${nameOf.get(ids[k])} ✕ ${e?.message || e}`;
+        err++; errs.push(m); log(m);
+        if (++failedInARow >= 3) { log('three calls failed in a row: stopped'); k++; break; }
+        continue;
+      }
       sug += d.counts.suggested; uns += d.counts.unsure; err += d.counts.error; tin += d.tokens_in; tout += d.tokens_out;
-      (d.items || []).filter(i => i.error).forEach(i => errs.push(`record ${i.id}: ${i.error}`));
+      for (const it of d.items || []) {
+        const m = _recJudgeLine(it, Date.now() - asked);
+        if (it.error) errs.push(`record ${it.id}: ${it.error}`);
+        log(m);
+      }
     }
-    const msg = `✓ judged ${ids.length}: ${sug} suggested, ${uns} unsure${err ? ', ' + err + ' error(s)' : ''}` + (tin ? ` · vision tokens ${tin}→${tout}` : '');
+    unwatch();
+    const stopped = k < ids.length;
+    if (bar) bar.style.width = `${Math.round(100 * k / ids.length)}%`;
+    const msg = `${stopped ? '■ stopped after' : '✓ judged'} ${k}${stopped ? ' of ' + ids.length : ''}: ${sug} suggested, ${uns} unsure${err ? ', ' + err + ' error(s)' : ''}` +
+      ` · ${_recDur(Date.now() - started)}` + (tin ? ` · vision tokens ${tin}→${tout}` : '');
     if (prog) prog.innerHTML = _escHtml(msg) + (errs.length ? '<div style="color:#f87171;margin-top:4px;">' + errs.slice(0, 10).map(_escHtml).join('<br>') + '</div>' : '');
     showToast(msg, 9000);
     if (document.getElementById('rec-browser-modal')) await openRecordBrowser();
     return {sug, uns, err};
   } catch (e) {
+    unwatch();
     if (prog) prog.textContent = 'Error: ' + (e?.message || e);
     showToast('Judge error: ' + (e?.message || e), 7000);
     return null;
+  } finally {
+    unwatch();
+    if (running) { _batchRunning = false; _batchStop = false; if (runBtn) runBtn.textContent = 'Run'; }
   }
+}
+// "42 s", "3 min 5 s", "1 h 12 min"
+function _recDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+}
+// one log line per judged record: what was suggested, by which stage, how sure, how long it took
+function _recJudgeLine(it, ms) {
+  const head = `record ${it.id} · ${it.name || ''}`;
+  if (it.error) return `${head} ✕ ${it.error}`;
+  const g = it.suggestion || {};
+  const who = g.stage === 'rules' ? 'no candidate' : g.stage === 'vision' ? `stage 2 ${g.model || ''}` : `stage 1 ${g.model || ''}`;
+  const conf = g.confidence != null ? ` · ${(+g.confidence).toFixed(2)}` : '';
+  return `${head} → ${g.verdict || '?'}${g.entity_id ? ' ' + g.entity_id + (g.entity_name ? ' ' + g.entity_name : '') : ''}${conf} · ${who.trim()} · ${_recDur(ms)}`;
 }
 
 async function runAcceptSuggestions({dismiss = false, dryRun = false} = {}) {

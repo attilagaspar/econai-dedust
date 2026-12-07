@@ -461,7 +461,10 @@ only ever written by a person.
   suggestion sits on the head fragment as `authority_suggestion` (verdict,
   entity, edge type, confidence, reason, stage, model). Two batch
   operations: **🤖 Records: judge open records** (stages, threshold,
-  vision model, re-judge) and **✓ Records: accept / dismiss suggestions**
+  vision model, re-judge; while it runs the Messages box shows a clock,
+  the record being asked, the time left, and one log line per judged
+  record with the suggestion, the stage and the seconds it took; the Run
+  button is ■ Stop) and **✓ Records: accept / dismiss suggestions**
   (accept ≥ p — they become human decisions with the suggestion kept
   under `judge` — or dismiss), both driven by the modal's Run button with
   dry run; record browser chip with ✓ / ✕ per record;

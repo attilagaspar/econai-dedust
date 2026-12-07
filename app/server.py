@@ -11931,7 +11931,9 @@ def api_judge_records(name: str, body: JudgeRecordsRequest):
         if hs.get("authority_suggestion") and not body.overwrite:
             counts["kept"] += 1; continue
         rec["gid"] = gid
-        c = _record_candidates(name, rec, by_stem, fname, max(1, body.max_candidates))
+        # no crop locations: stage 2 fetches its own crops, and looking one up per candidate
+        # made the listing of a few hundred open records outlast a proxy's time limit
+        c = _record_candidates(name, rec, by_stem, fname, max(1, body.max_candidates), crops=False)
         cands = c["candidates"][:max(1, body.max_candidates)]
         ident = c["identity"]
         item = {"id": gid, "name": rec.get("name") or _rr.display_name("", ident),

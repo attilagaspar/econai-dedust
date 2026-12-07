@@ -138,8 +138,16 @@ def test_judge_two_stages_then_accept_and_dismiss(client, project, monkeypatch):
     monkeypatch.setattr(srv, "_llm_complete_json", fake_vision)
     monkeypatch.setattr(srv, "_make_llm_client", lambda m: object())
 
+    # the listing asks for no crop locations (one lookup per candidate made a
+    # few hundred open records outlast a proxy's time limit)
+    asked, real = [], srv._record_candidates
+    def spy(*a, **kw):
+        asked.append(kw.get("crops"))
+        return real(*a, **kw)
+    monkeypatch.setattr(srv, "_record_candidates", spy)
     dry = client.post(f"/api/project/{project}/judge-records", json={"dry_run": True}).json()
     assert [i["id"] for i in dry["items"]] == [1, 2] and dry["counts"]["skipped"] == 1
+    assert asked == [False, False]
     assert dry["items"][0]["candidates"][0]["id"] == "F000001"
     assert fake.calls == [] and vision_calls == []
 
@@ -212,3 +220,14 @@ def test_record_without_candidates_is_suggested_new_without_a_call(client, proje
     assert d["counts"]["suggested"] == 1 and d["counts"]["error"] == 0 and calls == []
     sug = d["items"][0]["suggestion"]
     assert sug["verdict"] == "new" and sug["stage"] == "rules" and sug["confidence"] == 0.7
+
+
+def test_the_judge_run_shows_that_it_is_alive():
+    """Screen: the judge asks one record per call, keeps a clock in the
+    message line, logs each answer, and can be stopped."""
+    from pathlib import Path
+    js = (Path(srv.__file__).parent / "static" / "js" / "records.js").read_text(encoding="utf-8")
+    run = js[js.index("async function runJudgeRecords"):js.index("function _recJudgeLine")]
+    for word in ("record_ids: [ids[k]]", "setInterval(tick, 1000)", "Listing the open records…", "left",
+                 "asked ${_recDur(", "_recJudgeLine(it", "if (_batchStop) break;", "'■ Stop'", "failedInARow >= 3"):
+        assert word in run, word

@@ -955,3 +955,16 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   "shared key" for the shared key; nothing on a local instance). Requests
   made before this change have no name. 1 test more in
   `tests/test_models_view.py`.
+- Dec 7 — **Judge open records: the listing step no longer times out.**
+  It looked up a crop location for every candidate of every open record
+  (about 0.2 s each; 676 open records took about 140 s, and the sign-in
+  proxy cuts a call at 100 s: "HTTP 524"). The judge never used those
+  locations (stage 2 fetches its own crops), so it no longer asks for
+  them: about 14 s for the same list.
+- Dec 7 — **Judge open records: live progress.** One record per call,
+  so each answer shows as it arrives. The Messages box counts the
+  seconds of the listing step, then shows "Judging k of n", the running
+  time, the time left and the record being asked (with how long ago),
+  and logs one line per record: suggestion, entity, confidence, stage
+  and model, seconds. The Run button stops the run after the current
+  record; three failed calls in a row end it. (`static/js/records.js`.)
