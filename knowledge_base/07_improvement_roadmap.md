@@ -238,6 +238,30 @@ none built):*
    Saving a schema warns when it reuses a field of another schema of the
    project. Re-running the SAME schema is not a clash: it replaces its own
    fields, hand-edited ones excepted.
+10. **Record jobs over an authority: every linked project in one run**
+   (the user's idea, 2026-12-07; not built; needs item 9 first). Record
+   extraction with a schema exists per project (🧩 Records: extract with a
+   schema, live or 🌙 overnight). When the question is about the entities
+   rather than about one source ("the officers of every firm in every
+   year"), running it project by project is repeated hand work. From an
+   authority in the Entities tab: pick ONE schema, one model, live or
+   overnight, "resolved records only" on by default; the job runs the
+   existing extraction over every project linked to that authority, as one
+   job with one part per project, one progress view, one Apply. Answers
+   are written where they are today, on each record's head fragment in its
+   own project, so nothing new is stored at the authority. Points to
+   settle when building: (a) schemas live per project today
+   (`<project>/schemas/`): the job takes one schema text for all parts and
+   leaves a copy in each project, so the editor can check the fields
+   there; (b) rights: a job needs *manage* in every project it touches;
+   projects where the caller lacks it are named and left out, never
+   silently; (c) a dry run first, with the number of records and calls per
+   project; (d) the overnight job list is per project today: an authority
+   job needs one entry that knows its parts, and a part that failed can be
+   submitted again alone; (e) without item 9 a second schema would replace
+   every record's identity JSON across all years, so item 9 is a hard
+   prerequisite. The natural follow-up is the entity × source-year export
+   (13 §4 step E6), which turns the result into one panel.
 
 ---
 

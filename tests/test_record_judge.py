@@ -173,9 +173,17 @@ def test_judge_two_stages_then_accept_and_dismiss(client, project, monkeypatch):
     d2 = client.post(f"/api/project/{project}/judge-records", json={}).json()
     assert d2["counts"]["kept"] == 2 and len(fake.calls) == 2
 
+    # the dry run lists what a run would touch, with enough to print a line per record
+    plan = client.post(f"/api/project/{project}/records/accept-suggestions", json={"min_confidence": 0.9, "dry_run": True}).json()
+    assert [i["id"] for i in plan["items"]] == [1, 2] and plan["counts"]["accepted"] == 2
+    assert plan["items"][0]["name"] and plan["items"][0]["verdict"] == "same" and plan["items"][0]["confidence"] == 0.97
+    assert plan["items"][1]["suggested_id"] == "F000002" and plan["items"][1]["edge_type"] == "rename"
+    doc = json.loads((PROJECTS_ROOT / project / "annotations" / "b.json").read_text(encoding="utf-8"))
+    assert "authority" not in doc["shapes"][0]                      # nothing written
     # accept ≥ 0.95: record 1 only; record 2 stays a suggestion
     a = client.post(f"/api/project/{project}/records/accept-suggestions", json={"min_confidence": 0.95}).json()
     assert a["counts"]["accepted"] == 1 and a["counts"]["below"] == 1
+    assert a["items"][0]["entity_id"] == "F000001" and a["items"][0]["entity_name"]
     doc = json.loads((PROJECTS_ROOT / project / "annotations" / "b.json").read_text(encoding="utf-8"))
     m = doc["shapes"][0]["authority"]
     assert m["id"] == "F000001" and m["outcome"] == "same" and m["source"] == "human" and m["judge"]["stage"] == "decision"
@@ -184,8 +192,11 @@ def test_judge_two_stages_then_accept_and_dismiss(client, project, monkeypatch):
     e1 = next(e for e in auth["entities"] if e["id"] == "F000001")
     assert any(s.get("source") == project for s in e1["slices"])
     # accept the rest: the successor mints and links
-    a2 = client.post(f"/api/project/{project}/records/accept-suggestions", json={"min_confidence": 0.9}).json()
-    assert a2["counts"]["accepted"] == 1
+    # (as the screen sends it: a portion of record ids; a record already resolved is left alone)
+    a2 = client.post(f"/api/project/{project}/records/accept-suggestions", json={"min_confidence": 0.9, "record_ids": [1, 2]}).json()
+    assert a2["counts"]["accepted"] == 1 and [i["id"] for i in a2["items"]] == [2]
+    it = a2["items"][0]                                             # the answer says what was written
+    assert it["verdict"] == "successor" and it["suggested_id"] == "F000002" and it["entity_id"] == "F000003" and it["edge_type"] == "rename"
     auth = json.loads((srv.AUTHORITIES_DIR / AUTH).read_text(encoding="utf-8"))
     assert auth["edges"][0]["type"] == "rename" and auth["edges"][0]["from"] == "F000002" and len(auth["entities"]) == 3
     # dismiss on a fresh suggestion
@@ -276,3 +287,17 @@ def test_the_judge_run_shows_that_it_is_alive():
     for word in ("record_ids: [ids[k]]", "setInterval(tick, 1000)", "Listing the open records…", "left",
                  "asked ${_recDur(", "_recJudgeLine(it", "if (_batchStop) break;", "'■ Stop'", "failedInARow >= 3"):
         assert word in run, word
+
+
+def test_the_accept_run_goes_in_portions_and_shows_that_it_is_alive():
+    """Screen: accepting suggestions is a loop of short calls (one call for a
+    volume ran for minutes: the proxy cut it and the authority file was busy
+    all the while), with a clock, a log line per record, and Stop."""
+    from pathlib import Path
+    js = (Path(srv.__file__).parent / "static" / "js" / "records.js").read_text(encoding="utf-8")
+    run = js[js.index("async function runAcceptSuggestions"):js.index("function _recAcceptLine")]
+    for word in ("record_ids: part", "ids.slice(k, k + per)", "setInterval(tick, 1000)", "Listing the suggestions…",
+                 "left", "sent ${_recDur(", "_recAcceptLine(it)", "if (_batchStop) break;", "'■ Stop'",
+                 "failedInARow >= 3", "left alone"):
+        assert word in run, word
+    assert "_REC_ACCEPT_PORTION = 5" in js

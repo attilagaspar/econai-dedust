@@ -12013,7 +12013,14 @@ def api_accept_suggestions(name: str, body: AcceptSuggestionsRequest):
     """Turn model suggestions into decisions (source human, with the
     suggestion kept under `judge` for provenance) — same / successor / new
     at or above `min_confidence` — or dismiss them. Records already resolved
-    are left alone."""
+    are left alone.
+
+    A long run is the caller's loop, not one call: the dry run lists the
+    records it would touch (`items`), and the screen then sends them back
+    a few `record_ids` at a time — each call is short (a proxy cuts a call
+    at 100 s), every answer says what was written for which record, and
+    the authority file is free between calls."""
+    from app import record_resolve as _rr
     cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
     coll, by_stem = _collect_for(name, label, mode)
     wanted = set(body.record_ids) if body.record_ids is not None else None
@@ -12038,10 +12045,19 @@ def api_accept_suggestions(name: str, body: AcceptSuggestionsRequest):
                     data = json.loads(jf.read_text(encoding="utf-8"))
                     data["shapes"][head["idx"]].pop("authority_suggestion", None)
                     _write_json(jf, data)
-            counts["dismissed"] += 1; items.append({"id": gid, "action": "dismissed"}); continue
+            counts["dismissed"] += 1
+            items.append({"id": gid, "name": _rr.display_name(rec.get("name") or "", rec.get("identity") or _rr.identity_of(hs.get("structured"))),
+                          "action": "dismissed", "verdict": sug.get("verdict")}); continue
         if sug.get("verdict") not in allowed or (sug.get("confidence") or 0) < body.min_confidence:
             counts["below"] += 1; continue
-        item = {"id": gid, "action": "accept", "verdict": sug["verdict"], "entity_id": sug.get("entity_id")}
+        # `suggested_*` = the entity the suggestion names (same: the entity;
+        # successor: the predecessor); `entity_*` = what the record points at
+        # once written (a new / successor record: the entity minted for it)
+        item = {"id": gid, "name": _rr.display_name(rec.get("name") or "", rec.get("identity") or _rr.identity_of(hs.get("structured"))),
+                "action": "accept", "verdict": sug["verdict"], "confidence": sug.get("confidence"),
+                "entity_id": sug.get("entity_id"), "entity_name": sug.get("entity_name"),
+                "suggested_id": sug.get("entity_id"), "suggested_name": sug.get("entity_name"),
+                "edge_type": sug.get("edge_type")}
         if not body.dry_run:
             try:
                 res = _apply_resolution(name, rec, by_stem, ann, fname, sy, gid, sug["verdict"], sug.get("entity_id"),
@@ -12055,9 +12071,12 @@ def api_accept_suggestions(name: str, body: AcceptSuggestionsRequest):
                         sh["authority"]["judge"] = {k: sug.get(k) for k in ("verdict", "confidence", "stage", "model", "reason")}
                     _write_json(jf, data)
                 by_stem[head["stem"]] = json.loads(jf.read_text(encoding="utf-8"))
-                item["entity_id"] = res["entity"]["id"]
+                item["entity_id"], item["entity_name"] = res["entity"]["id"], res["entity"].get("name")
+                item["edge_type"] = (res.get("edge") or {}).get("type")
             except HTTPException as e:
                 item["action"], item["error"] = "error", e.detail; counts["error"] += 1; items.append(item); continue
+            except Exception as e:                  # one record's fault must not lose the others' answers
+                item["action"], item["error"] = "error", str(e)[:300]; counts["error"] += 1; items.append(item); continue
         counts["accepted"] += 1; items.append(item)
     return {"dry_run": body.dry_run, "counts": counts, "items": items}
 

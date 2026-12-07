@@ -710,10 +710,18 @@ function _recJudgeLine(it, ms) {
   return `${head} → ${g.verdict || '?'}${g.entity_id ? ' ' + g.entity_id + (g.entity_name ? ' ' + g.entity_name : '') : ''}${conf} · ${who.trim()} · ${_recDur(ms)}`;
 }
 
+// Accept (or dismiss) suggestions: the dry run lists the records, then they
+// go to the server a few at a time. One call for a whole volume ran for
+// minutes: the proxy cut it at 100 s, the screen showed nothing, and the
+// authority file was busy until the end. Now every portion is short, each
+// record gets a log line, the message line carries a clock, and Run is Stop.
+const _REC_ACCEPT_PORTION = 5, _REC_DISMISS_PORTION = 25;
 async function runAcceptSuggestions({dismiss = false, dryRun = false} = {}) {
   if (!_recNeedProject()) return null;
   const body = {dismiss, min_confidence: parseFloat(document.getElementById('batch-judge-accept-thr')?.value) || 0, dry_run: true};
   const prog = document.getElementById('batch-progress');
+  const bar = document.getElementById('batch-progress-bar'), barWrap = document.getElementById('batch-progress-bar-wrap');
+  const logEl = document.getElementById('batch-verbose-log'), runBtn = document.getElementById('batch-run-btn');
   const url = `${API}/api/project/${encodeURIComponent(_recCtx.project)}/records/accept-suggestions`;
   const post = async (b) => {
     const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b)});
@@ -721,21 +729,111 @@ async function runAcceptSuggestions({dismiss = false, dryRun = false} = {}) {
     if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
     return d;
   };
-  const fmt = (d) => dismiss ? `${d.counts.dismissed} suggestion(s) dismissed` :
-    `${d.counts.accepted} suggestion(s) accepted ≥ ${body.min_confidence}, ${d.counts.below} below / unsure, ${d.counts.skipped} already resolved` + (d.counts.error ? `, ${d.counts.error} error(s)` : '');
+  const fmt = (c) => dismiss ? `${c.dismissed} suggestion(s) dismissed` :
+    `${c.accepted} suggestion(s) accepted ≥ ${body.min_confidence}, ${c.below} below / unsure, ${c.skipped} already resolved` + (c.error ? `, ${c.error} error(s)` : '');
+  let clock = null, line = () => '';
+  const tick = () => { if (prog) prog.textContent = line(); };
+  const watch = (fn) => { line = fn; tick(); if (!clock) clock = setInterval(tick, 1000); };
+  const unwatch = () => { clearInterval(clock); clock = null; };
+  const log = (t) => { if (logEl) { logEl.style.display = ''; logEl.textContent += t + '\n'; logEl.scrollTop = logEl.scrollHeight; } };
+  let running = false;
   try {
+    const t0 = Date.now();
+    watch(() => `Listing the suggestions… ${_recDur(Date.now() - t0)}`);
     const plan = await post(body);
-    if (dryRun) { if (prog) prog.textContent = 'Dry run: ' + fmt(plan); showToast(fmt(plan), 7000); return plan; }
-    const todo = dismiss ? plan.counts.dismissed : plan.counts.accepted;
-    if (!todo) { showToast('Nothing to do: ' + fmt(plan), 6000); return plan; }
-    if (!(await _batchConfirmInline((dismiss ? 'Dismiss ' : 'Accept ') + todo + ' suggestion(s)? ' + (dismiss ? '' : 'They become your decisions: slices, aliases, new entities and edges are written to the authority file.'), dismiss ? '✕ Dismiss' : '✓ Accept'))) return null;
-    const d = await post({...body, dry_run: false});
-    if (prog) prog.textContent = '✓ ' + fmt(d);
-    showToast('✓ ' + fmt(d), 9000);
+    unwatch();
+    const kinds = {};
+    for (const i of plan.items) kinds[i.verdict || '?'] = (kinds[i.verdict || '?'] || 0) + 1;
+    const mix = Object.entries(kinds).map(([k, v]) => `${v} ${k}`).join(', ');
+    if (dryRun) {
+      if (prog) prog.innerHTML = _escHtml('Dry run: ' + fmt(plan.counts) + (mix ? ` (${mix})` : '')) +
+        '<div style="max-height:200px;overflow:auto;margin-top:4px;color:#8a94a6;">' +
+        plan.items.map(i => _escHtml(_recAcceptLine(i, true))).join('<br>') + '</div>';
+      showToast(fmt(plan.counts), 7000); return plan;
+    }
+    const ids = plan.items.map(i => i.id), nameOf = new Map(plan.items.map(i => [i.id, i.name || '']));
+    if (!ids.length) { showToast('Nothing to do: ' + fmt(plan.counts), 6000); if (prog) prog.textContent = 'Nothing to do: ' + fmt(plan.counts); return plan; }
+    if (!(await _batchConfirmInline((dismiss ? 'Dismiss ' : 'Accept ') + ids.length + ' suggestion(s)' + (mix ? ` (${mix})` : '') + '? ' +
+        (dismiss ? '' : 'They become your decisions: slices, aliases, new entities and edges are written to the authority file.'), dismiss ? '✕ Dismiss' : '✓ Accept'))) return null;
+    const per = dismiss ? _REC_DISMISS_PORTION : _REC_ACCEPT_PORTION;
+    const done = {accepted: 0, dismissed: 0, below: 0, skipped: 0, error: 0};
+    const made = {same: 0, new: 0, successor: 0};
+    let k = 0, failedInARow = 0; const errs = [];
+    const started = Date.now(); let asked = started;
+    if (logEl) logEl.textContent = '';
+    if (barWrap) barWrap.style.display = '';
+    running = true; _batchRunning = true; _batchStop = false;
+    if (runBtn) runBtn.textContent = '■ Stop';
+    watch(() => {
+      const gone = Date.now() - started, hi = Math.min(k + per, ids.length);
+      return `${dismiss ? 'Dismissing' : 'Accepting'} ${Math.min(k + 1, ids.length)}–${hi} of ${ids.length} · ` +
+        (dismiss ? `${done.dismissed} dismissed` : `${made.same} same, ${made.new} new, ${made.successor} successor`) +
+        (done.skipped ? `, ${done.skipped} already resolved` : '') + (done.error ? `, ${done.error} error(s)` : '') + '\n' +
+        `running for ${_recDur(gone)}` + (k ? ` · about ${_recDur(gone / k * (ids.length - k))} left` : '') + '\n' +
+        (k < ids.length ? `now: record ${ids[k]} · ${nameOf.get(ids[k])}${hi - k > 1 ? ` and ${hi - k - 1} more` : ''} · sent ${_recDur(Date.now() - asked)} ago` : '') +
+        (_batchStop ? '\nstopping after this portion…' : '');
+    });
+    for (k = 0; k < ids.length; k += per) {
+      if (_batchStop) break;
+      const part = ids.slice(k, k + per);
+      asked = Date.now(); tick();
+      if (bar) bar.style.width = `${Math.round(100 * k / ids.length)}%`;
+      let d;
+      try { d = await post({...body, record_ids: part, dry_run: false}); failedInARow = 0; }
+      catch (e) {
+        const m = `records ${part[0]}–${part[part.length - 1]} ✕ ${e?.message || e} (the server may still have written them: reload and run again to see what is left)`;
+        done.error += part.length; errs.push(m); log(m);
+        if (++failedInARow >= 3) { log('three calls failed in a row: stopped'); k += per; break; }
+        continue;
+      }
+      for (const key of Object.keys(done)) done[key] += d.counts[key] || 0;
+      const seen = new Set();
+      for (const it of d.items || []) {
+        seen.add(it.id);
+        if (it.error) errs.push(`record ${it.id}: ${it.error}`);
+        else if (it.action === 'accept' && made[it.verdict] != null) made[it.verdict]++;
+        log(_recAcceptLine(it));
+      }
+      // a record of this portion the server did not answer for: decided or
+      // changed by someone else since the list was made
+      for (const id of part) if (!seen.has(id)) log(`record ${id} · ${nameOf.get(id)} — left alone (already resolved, or its suggestion is gone)`);
+    }
+    unwatch();
+    k = Math.min(k, ids.length);
+    const stopped = k < ids.length;
+    if (bar) bar.style.width = `${Math.round(100 * k / ids.length)}%`;
+    const msg = `${stopped ? '■ stopped after' : '✓ done:'} ${k}${stopped ? ' of ' + ids.length : ''} · ` +
+      (dismiss ? `${done.dismissed} dismissed` : `${done.accepted} accepted (${made.same} same, ${made.new} new, ${made.successor} successor)`) +
+      (done.skipped ? `, ${done.skipped} already resolved` : '') + (done.error ? `, ${done.error} error(s)` : '') +
+      ` · ${_recDur(Date.now() - started)}`;
+    if (prog) prog.innerHTML = _escHtml(msg) + (errs.length ? '<div style="color:#f87171;margin-top:4px;">' + errs.slice(0, 10).map(_escHtml).join('<br>') + '</div>' : '');
+    showToast(msg, 9000);
     if (document.getElementById('rec-browser-modal')) await openRecordBrowser();
     if (pageData) { await reloadPageData(); drawOverlay(); updatePanel(); }
-    return d;
-  } catch (e) { showToast('Accept error: ' + (e?.message || e), 7000); return null; }
+    return {counts: done, made, stopped};
+  } catch (e) {
+    unwatch();
+    if (prog) prog.textContent = 'Error: ' + (e?.message || e);
+    showToast('Accept error: ' + (e?.message || e), 7000);
+    return null;
+  } finally {
+    unwatch();
+    if (running) { _batchRunning = false; _batchStop = false; if (runBtn) runBtn.textContent = 'Run'; }
+  }
+}
+// one log line per record: what was written (or, in the dry run, what would be)
+function _recAcceptLine(it, plan = false) {
+  const head = `record ${it.id} · ${it.name || ''}`;
+  if (it.error) return `${head} ✕ ${it.error}`;
+  if (it.action === 'dismissed') return `${head} — suggestion ${plan ? 'to dismiss' : 'dismissed'}${it.verdict ? ' (' + it.verdict + ')' : ''}`;
+  const conf = it.confidence != null ? ` · ${(+it.confidence).toFixed(2)}` : '';
+  const ent = (id, nm) => id ? `${id}${nm ? ' ' + nm : ''}` : '';
+  let what;
+  if (it.verdict === 'same') what = `same ${ent(it.entity_id, it.entity_name)}`;
+  else if (it.verdict === 'successor') what = `successor${it.edge_type ? ' (' + it.edge_type + ')' : ''} of ${ent(it.suggested_id, it.suggested_name)}` +
+    (plan ? '' : ` · new ${ent(it.entity_id, '')}`.trimEnd());
+  else what = plan ? 'new entity' : `new ${ent(it.entity_id, '')}`.trimEnd();
+  return `${head} → ${what}${conf}`;
 }
 
 

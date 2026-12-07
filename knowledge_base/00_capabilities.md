@@ -470,7 +470,13 @@ only ever written by a person.
   record with the suggestion, the stage and the seconds it took; the Run
   button is ■ Stop) and **✓ Records: accept / dismiss suggestions**
   (accept ≥ p — they become human decisions with the suggestion kept
-  under `judge` — or dismiss), both driven by the modal's Run button with
+  under `judge` — or dismiss; the dry run lists every record with what
+  would be written; the run sends the records to the server five at a
+  time (dismissals 25), so no call is long and the authority file is free
+  in between; the Messages box shows a clock, the portion being written,
+  the same / new / successor counts, the time left, and one log line per
+  record with the entity it now points at; the Run button is ■ Stop),
+  both driven by the modal's Run button with
   dry run; record browser chip with ✓ / ✕ per record;
   entity browser shows suggestions on open records. The question text
   states the user's convention (a changed name is a successor).
