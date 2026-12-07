@@ -90,11 +90,22 @@ def linked(tmp_path, monkeypatch):
             _rm(PROJECTS_ROOT / n)
 
 
-def test_groups_list_linked_projects_by_year(client, linked):
+def test_groups_list_linked_projects_by_year(client, linked, monkeypatch):
     p77, p82, p_other = linked
+    # the list: every authority with its linked projects by year, and nothing
+    # counted (no page of any project is read, so it answers at once)
+    read = []
+    real = srv._project_heads
+    monkeypatch.setattr(srv, "_project_heads", lambda name: (read.append(name), real(name))[1])
     g = next(x for x in client.get("/api/entities/groups").json()["groups"] if x["file"] == AUTH)
     assert g["authority"] == "_smoke_link" and g["n_entities"] == 4 and g["n_edges"] == 2
-    assert [p["name"] for p in g["projects"]] == [p77, p82]            # by year; the unlinked project is absent
+    assert [(p["name"], p["source_year"]) for p in g["projects"]] == [(p77, 1877), (p82, 1882)]   # the unlinked project is absent
+    assert g["counted"] is False and not any("n_records" in p for p in g["projects"]) and read == []
+    # one authority, opened: its projects with their records counted
+    d = client.get("/api/entities/groups", params={"authority": AUTH}).json()["groups"]
+    assert [x["file"] for x in d] == [AUTH] and d[0]["counted"] is True and sorted(read) == sorted([p77, p82])
+    g = d[0]
+    assert client.get("/api/entities/groups", params={"authority": "nope.authority.json"}).status_code == 404
     a, b = g["projects"]
     assert (a["source_year"], a["n_records"], a["n_resolved"], a["n_open"]) == (1877, 2, 2, 0)
     assert (b["source_year"], b["n_records"], b["n_resolved"], b["n_open"]) == (1882, 3, 2, 1)

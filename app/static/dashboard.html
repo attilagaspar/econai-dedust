@@ -111,9 +111,9 @@ header span { color: #888; font-size: 0.85rem; }
 .people-table input[type=text] { width: 100%; background: #0d1b35; border: 1px solid #1c3566; color: #ddd; border-radius: 3px; padding: 2px 5px; font-size: 0.8rem; }
 .people-table tr.blocked td { color: #777; }
 .auth-group { padding: 8px 12px 6px; border-bottom: 1px solid #1a3a6e; }
-.auth-group .auth-head { display: flex; align-items: center; gap: 8px; }
+.auth-group .auth-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .auth-group .auth-name { font-weight: 700; color: #e0e0e0; }
-.auth-group .auth-meta { font-size: 0.75rem; color: #888; }
+.auth-group .auth-meta { font-size: 0.75rem; color: #888; order: 3; flex-basis: 100%; padding-left: 18px; }
 .auth-group .auth-open { margin-left: auto; background: #1b4d2e; border: 1px solid #2e7d4f; color: #e0e0e0; border-radius: 4px; padding: 2px 8px; font-size: 0.75rem; cursor: pointer; white-space: nowrap; }
 .auth-group .auth-empty { font-size: 0.75rem; color: #556; padding: 4px 0 0; }
 .proj-link-meta { font-size: 0.72rem; color: #8a94a6; }
@@ -1408,33 +1408,71 @@ async function notesDeleteTopic(btn) {
   catch (e) { showToast('Error: ' + (e.message || e), 4000, 'red'); }
 }
 
-let _entityGroups = null;
+// The Entities tab lists the authority files at once (what each holds, which
+// projects are linked). A click on one opens it and only then counts the
+// records of its projects: that reads every page of them, which takes long
+// for a large project and must not hold up the list.
+let _entityGroups = null, _entityOpen = new Set(), _entityDetail = {}, _entityWaitTimer = null;
 async function renderEntityGroups() {
   const el = document.getElementById('project-list');
   if (!_entityGroups) {
     el.innerHTML = '<div class="empty"><div class="big">🏛</div>Loading…</div>';
+    _entityOpen = new Set(); _entityDetail = {};          // counts are asked again, by a click
     try { const r = await fetch('/api/entities/groups'); _entityGroups = (await r.json()).groups || []; }
     catch (e) { if (sidebarView === 'entities') el.innerHTML = `<div class="empty">${escHtml(e.message || e)}</div>`; return; }
     if (sidebarView !== 'entities') return;   // the user has moved on meanwhile
   }
   if (!_entityGroups.length) { el.innerHTML = '<div class="empty"><div class="big">🏛</div>No authority files.</div>'; return; }
   el.innerHTML = _entityGroups.map(g => {
-    const linked = (g.projects || []).map(lp => {
+    const open = _entityOpen.has(g.file), det = _entityDetail[g.file] || {};
+    const counts = Object.fromEntries(((det.group || {}).projects || []).map(lp => [lp.name, lp]));
+    const linked = !open ? '' : (g.projects || []).map(lp => {
       const p = projects.find(x => x.name === lp.name);
       const row = p ? projectRowHtml(p) : `<div class="project-row"><div class="proj-name">${escHtml(lp.name)}</div></div>`;
-      const meta = lp.error ? `<span style="color:#f87171;">${escHtml(lp.error)}</span>`
-        : `year ${lp.source_year ?? '<span style="color:#f87171;">not set</span>'} · ${lp.n_records} records · ${lp.n_resolved} resolved` + (lp.n_open ? `, <span style="color:#fbbf24;">${lp.n_open} open</span>` : '');
+      const c = counts[lp.name];
+      const year = `year ${lp.source_year ?? '<span style="color:#f87171;">not set</span>'}`;
+      const meta = det.error ? `${year} · <span style="color:#f87171;">${escHtml(det.error)}</span>`
+        : !c ? `${year} · <span style="color:#fbbf24;">counting records… <span class="ent-wait" data-t0="${det.t0 || Date.now()}"></span></span>`
+        : c.error ? `<span style="color:#f87171;">${escHtml(c.error)}</span>`
+        : `${year} · ${c.n_records} records · ${c.n_resolved} resolved` + (c.n_open ? `, <span style="color:#fbbf24;">${c.n_open} open</span>` : '');
       return row + `<div class="proj-link-meta" style="padding:0 12px 8px 18px;margin-top:-4px;">${meta}</div>`;
     }).join('');
+    const n = (g.projects || []).length;
     return `<div class="auth-group">
-      <div class="auth-head">
+      <div class="auth-head" data-file="${escHtml(g.file)}" onclick="entityGroupToggle(this.dataset.file)" style="cursor:pointer;" title="${open ? 'Close' : 'Show the linked projects and count their records (this reads every page of them: it can take a while for a large project)'}">
+        <span style="color:#778;width:10px;">${open ? '▾' : '▸'}</span>
         <span class="auth-name">🏛 ${escHtml(g.authority || g.file)}</span>
-        <span class="auth-meta">${g.n_entities ?? '?'} entities${g.n_edges ? ` · ${g.n_edges} edges` : ''}${(g.slices_present || []).length ? ` · ${g.slices_present.join(', ')}` : ''}</span>
-        <a class="auth-open" href="/static/entities.html?authority=${encodeURIComponent(g.file)}" target="_blank" title="One row per entity, one column per linked year; click an observation to open it in the editor">Open browser ↗</a>
+        <span class="auth-meta">${g.error ? `<span style="color:#f87171;">${escHtml(g.error)}</span>` : `${g.n_entities ?? '?'} entities${g.n_edges ? ` · ${g.n_edges} edges` : ''}${(g.slices_present || []).length ? ` · ${g.slices_present.join(', ')}` : ''} · ${n} project${n === 1 ? '' : 's'}`}</span>
+        <a class="auth-open" href="/static/entities.html?authority=${encodeURIComponent(g.file)}" target="_blank" onclick="event.stopPropagation()" title="One row per entity, one column per linked year; click an observation to open it in the editor">Open browser ↗</a>
       </div>
-      ${linked || '<div class="auth-empty">no project resolves against this authority yet — set the record authority in ⚙ Batch → 🏛 Records: resolve of a project</div>'}
+      ${!open ? '' : (linked || '<div class="auth-empty">no project resolves against this authority yet — set the record authority in ⚙ Batch → 🏛 Records: resolve of a project</div>')}
     </div>`;
   }).join('');
+  _entityWaitTick();
+}
+// open / close one authority; the first opening counts the records of its projects
+async function entityGroupToggle(file) {
+  if (_entityOpen.has(file)) { _entityOpen.delete(file); renderEntityGroups(); return; }
+  _entityOpen.add(file);
+  const g = (_entityGroups || []).find(x => x.file === file);
+  if (_entityDetail[file] || !g || !(g.projects || []).length) { renderEntityGroups(); return; }
+  const det = _entityDetail[file] = {t0: Date.now()};
+  renderEntityGroups();
+  try {
+    const r = await fetch('/api/entities/groups?authority=' + encodeURIComponent(file));
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
+    det.group = (d.groups || [])[0] || {projects: []};
+  } catch (e) { det.error = 'could not count the records: ' + (e.message || e); }
+  if (_entityDetail[file] !== det) return;    // the list was loaded anew meanwhile
+  if (sidebarView === 'entities') renderEntityGroups();
+}
+// the seconds next to "counting records…": a count can take a minute, and it should show that it is alive
+function _entityWaitTick() {
+  const spans = document.querySelectorAll('#project-list .ent-wait');
+  spans.forEach(sp => { const s = Math.round((Date.now() - (+sp.dataset.t0 || Date.now())) / 1000); sp.textContent = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; });
+  if (spans.length && !_entityWaitTimer) _entityWaitTimer = setInterval(_entityWaitTick, 1000);
+  if (!spans.length && _entityWaitTimer) { clearInterval(_entityWaitTimer); _entityWaitTimer = null; }
 }
 
 

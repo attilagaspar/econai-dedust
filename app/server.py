@@ -11781,31 +11781,49 @@ def _project_heads(name: str):
 
 
 @app.get("/api/entities/groups")
-def api_entity_groups():
-    """Every authority file with the projects linked to it (same
-    `record_authority`), each with its source year and how many records are
-    resolved / open. Authorities with no linked project are listed too, so
-    the dashboard can show them as empty groups."""
+def api_entity_groups(authority: Optional[str] = Query(None)):
+    """The authority files. Without `authority`: every file with what it
+    holds (entities, edges, slices) and the projects linked to it (same
+    `record_authority`) with their source year. Nothing is counted, so the
+    list answers at once however large the linked projects are; authorities
+    with no linked project are listed too. With `authority=<file>`: that
+    one group, each linked project with how many records it has and how
+    many are resolved / open (`counted`: true). This reads every page of
+    those projects, so it is asked for one authority at a time, when the
+    user opens it."""
+    from app import entities as _ent
+    if authority is not None and not (AUTHORITIES_DIR / authority).is_file():
+        raise HTTPException(status_code=404, detail=f"Authority file not found: {authority}")
+    linked: dict = {}                           # every project's settings are read once, not once per file
+    for pr in list_projects():
+        if pr.get("record_authority"):
+            linked.setdefault(pr["record_authority"], []).append(
+                {"name": pr["name"], "source_year": pr.get("source_year"), "pages": pr.get("pages")})
     groups = []
     for p in sorted(AUTHORITIES_DIR.glob("*.authority.json")):
+        if authority is not None and p.name != authority:
+            continue
         try:
             meta = _authority_meta(p.name)
         except Exception as e:
             groups.append({"file": p.name, "error": str(e), "projects": []}); continue
-        projs = []
-        for lp in _linked_projects(p.name):
-            try:
-                heads, label, ann = _project_heads(lp["name"])
-                n_res = sum(1 for h in heads.values() if (h.get("mark") or {}).get("id"))
-                projs.append({**lp, "record_label": label, "n_records": len(heads),
-                              "n_resolved": n_res, "n_open": len(heads) - n_res})
-            except HTTPException as e:
-                projs.append({**lp, "error": e.detail, "n_records": 0, "n_resolved": 0, "n_open": 0})
-        from app import entities as _ent
+        projs = linked.get(p.name) or []
+        if authority is not None:
+            counted = []
+            for lp in projs:
+                try:
+                    heads, label, ann = _project_heads(lp["name"])
+                    n_res = sum(1 for h in heads.values() if (h.get("mark") or {}).get("id"))
+                    counted.append({**lp, "record_label": label, "n_records": len(heads),
+                                    "n_resolved": n_res, "n_open": len(heads) - n_res})
+                except HTTPException as e:
+                    counted.append({**lp, "error": e.detail, "n_records": 0, "n_resolved": 0, "n_open": 0})
+            projs = counted
         groups.append({"file": p.name, "authority": meta.get("authority"),
                        "entity_types": meta.get("entity_types"),
                        "n_entities": meta.get("n_entities"),
                        "n_edges": meta.get("n_edges"), "slices_present": meta.get("slices_present"),
+                       "counted": authority is not None,
                        "projects": _ent.columns_for(projs)})
     return {"groups": groups}
 

@@ -388,8 +388,12 @@ only ever written by a person.
 - **Entity view** (plan 13 §2.4 / P12 item 2, built 2026-11-11;
   `app/entities.py`, `app/static/entities.html`): the dashboard sidebar has
   a **Projects | Entities** toggle; Entities lists every authority file
-  with the projects linked to it (same `record_authority`), each with its
-  source year and resolved / open counts, and an **Open browser** link.
+  (entities, edges, slices, number of linked projects) with an **Open
+  browser** link, at once and without reading any project's pages. A
+  click on an authority opens it: the projects linked to it (same
+  `record_authority`) with their source year, and their resolved / open
+  counts, counted only then (`GET /api/entities/groups?authority=…`;
+  a seconds counter runs while a large project is counted).
   The browser (`GET /api/entities/table`) is one row per entity, one
   column per linked project ordered by year; a cell is the record of that
   year (name as printed, coloured same / new / successor, dashed when

@@ -974,3 +974,11 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   75 s for one record; the error then names the tries. Any other refusal
   is final at once. (The vision call already retried twice through its
   client library.) `app/record_judge.py`, 1 test more.
+- Dec 7 — **Entities tab: the list first, counts on a click.** The tab
+  counted the records of every project linked to every authority before
+  it showed anything (it reads every page; two large projects alone took
+  26 s on the live instance, more with cold files). Now
+  `GET /api/entities/groups` lists the authority files and their linked
+  projects without reading a page (project settings read once, not once
+  per file), and `?authority=<file>` counts one authority's projects when
+  the user opens it. Test updated in `tests/test_entities.py`.
