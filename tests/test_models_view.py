@@ -11,6 +11,8 @@ import pytest
 from app import gpu_profiles, model_registry, ssh_ops
 from app import server as srv
 from app.pipeline import create_project, PROJECTS_ROOT
+from test_activity import _hdr
+from test_identity import TOKEN, keys, signin       # noqa: F401  (fixtures)
 
 
 LISTING = """@@GPU
@@ -209,6 +211,29 @@ def test_vm_history_logs_requests_and_observed_changes(client, profiles, monkeyp
     r = vm_events.recent("boxB")[0]
     assert r["at"] == "2026-11-22T08:00:00" and r["hours_so_far"] > 0
     assert client.get("/api/models/servers/nope/vm/history").status_code == 404
+    assert not any("by_name" in e or "by" in e for e in ev)      # a local instance has nobody to name
+
+
+def test_vm_history_names_who_pressed_start_and_stop(signin, keys, profiles, monkeypatch):
+    """Where people sign in, a start / stop request in the history carries
+    the name of who pressed it (the name, not the e-mail address); what a
+    poll observed has no name."""
+    vms = _FakeVms("deallocated")
+    class C: virtual_machines = vms
+    monkeypatch.setattr(srv, "_azure_compute_client", lambda sub: C())
+    boss, anna = _hdr(keys, "boss@example.org"), _hdr(keys, "anna@example.org")
+    url = "/api/models/servers/boxB/vm"
+    assert signin.post(url + "/start", headers=anna).status_code == 403         # view only: may not start it
+    signin.put("/api/people/anna@example.org", headers=boss, json={"name": "Anna K.", "roles": {"some_project": "manage"}})
+    assert signin.post(url + "/start", headers=anna).status_code == 200         # a manager of any project may
+    vms.state = "running"
+    signin.get(url, headers=anna)                                               # observed: running
+    assert signin.post(url + "/stop", headers=boss).status_code == 200
+    assert signin.post(url + "/start", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+    r = signin.get(url + "/history", headers=anna)                              # anyone signed in reads it
+    assert [(e["event"], e.get("by_name")) for e in r.json()["events"]] == [
+        ("start requested", "shared key"), ("stop requested", "boss"), ("running", None), ("start requested", "Anna K.")]
+    assert "@" not in r.text and '"by"' not in r.text
 
 
 def test_alive_probe_azure_state_and_ssh_knock(client, profiles, monkeypatch):

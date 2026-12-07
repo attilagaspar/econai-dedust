@@ -1513,7 +1513,7 @@ function _mdlHeaderHtml(s, d) {
          <a href="#" onclick="modelsAzureForm(event)" style="color:#667;font-size:0.75rem;">settings</a>
          <span id="mdl-vm-msg" style="color:#e94560;font-size:0.78rem;"></span></div>
        <div id="mdl-vm-keepmsg" style="margin:0 0 2px 102px;font-size:0.78rem;color:#fde68a;display:none;"></div>
-       <div id="mdl-vm-hist" class="mdl-hist" title="When the VM was started and stopped recently, as Dedust saw it: its own buttons, and every change a poll noticed (dated by Azure's provisioning time)">…</div>`
+       <div id="mdl-vm-hist" class="mdl-hist" title="When the VM was started and stopped recently, as Dedust saw it: its own buttons (with who pressed them), and every change a poll noticed (dated by Azure's provisioning time)">…</div>`
     : `<div class="mdl-az">☁ <span style="color:#777;">Not an Azure VM Dedust can switch.</span> <a href="#" onclick="modelsAzureForm(event)" style="color:#8ab4f8;font-size:0.8rem;">Set up start / stop…</a></div>`;
   return `<div class="notes-board">
     <div class="notes-head"><h2 style="cursor:default;">🖥 ${escHtml(s.name)}</h2>
@@ -1549,7 +1549,7 @@ async function _mdlHistRefresh(name) {
     box.innerHTML = d.events.map(e => {
       const cls = e.event === 'running' || /keep trying: running/.test(e.event) ? 'on' : /requested|keep trying started/.test(e.event) ? 'req' : e.event === 'failed' || /keep trying: error/.test(e.event) ? 'bad' : 'off';
       const dur = e.hours != null ? `  · ran ${e.hours} h` : e.hours_so_far != null ? `  · running for ${e.hours_so_far} h` : e.note ? `  · ${e.note.split(':')[0]}` : '';
-      return `<span class="${cls}">${escHtml(e.at.replace('T', ' '))}  ${escHtml(e.event.length > 15 ? e.event : e.event.padEnd(15))}</span> <span style="color:#667;">${escHtml(e.source)}</span>${escHtml(dur)}`;
+      return `<span class="${cls}">${escHtml(e.at.replace('T', ' '))}  ${escHtml(e.event.length > 15 ? e.event : e.event.padEnd(15))}</span> <span style="color:#667;">${escHtml(e.source)}</span>${e.by_name ? ` <span style="color:#cdd;">by ${escHtml(e.by_name)}</span>` : ''}${escHtml(dur)}`;
     }).join('\n');
   } catch (e) { box.textContent = e.message; }
 }

@@ -948,3 +948,10 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   view / edit / manage / no access sets all ticked ones in one call.
   The log line for a role change is one short text. 2 tests more in
   `tests/test_roles.py`.
+- Dec 7 — **GPU server history names who pressed Start / Stop.** A start,
+  stop or keep-trying request is stored with the caller's id
+  (`app/vm_events.py`, `by`); the history box in the Models view shows
+  "by <name>" to everyone who can open it (the name, not the address;
+  "shared key" for the shared key; nothing on a local instance). Requests
+  made before this change have no name. 1 test more in
+  `tests/test_models_view.py`.

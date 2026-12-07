@@ -631,7 +631,8 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   in the Azure settings, a push to the ntfy app on a phone
   (`POST/GET/DELETE …/vm/keep_trying`). Under the switch a **history
   box** lists when the VM was started and stopped recently as Dedust saw
-  it (its own Start/Stop requests, and every state change a poll noticed,
+  it (its own Start/Stop requests, each with the name of the person who
+  pressed the button where people sign in, and every state change a poll noticed,
   dated by Azure's provisioning time), with the length of each running
   span (`app/vm_events.py`, `gpu_vm_events.jsonl` next to the profile
   store). The server's **project list** is vertical: each project with the

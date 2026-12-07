@@ -2,7 +2,7 @@
 
 One JSON line per event in `gpu_vm_events.jsonl` next to the profile store
 (`DEDUST_PROFILES_PATH`, a volume in Docker): the start / stop requests sent
-from the dashboard, and every change of state observed by a poll — so a VM
+from the dashboard (with who sent them, where people sign in), and every change of state observed by a poll — so a VM
 started or deallocated from the Azure portal shows up too, timed by Azure's
 own provisioning timestamp when the poll carries one. The Models view shows
 the log under the Azure block; `recent` adds how long each running span
@@ -55,11 +55,14 @@ def _read_all() -> list[dict]:
     return out
 
 
-def record(profile: str, event: str, source: str = "dashboard", at=None) -> dict:
+def record(profile: str, event: str, source: str = "dashboard", at=None, by: str | None = None) -> dict:
     """Append one event: `event` is a state (running / deallocated / …) or a
     request ("start requested" / "stop requested"); `source` is "dashboard"
-    (a button here) or "observed" (a poll saw the change)."""
+    (a button here) or "observed" (a poll saw the change); `by` is the id
+    of the person who pressed the button, where the instance knows one."""
     row = {"profile": profile, "event": event, "source": source, "at": _iso(at)}
+    if by:
+        row["by"] = by
     with _LOCK:
         p = _path()
         p.parent.mkdir(parents=True, exist_ok=True)

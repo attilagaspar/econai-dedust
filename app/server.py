@@ -6281,11 +6281,11 @@ def _azure_vm_call(profile: str, what: str):
         vms = client.virtual_machines
         if what == "start":
             vms.begin_start(rg, name)          # not awaited: the view polls the state
-            vm_events.record(profile, "start requested")
+            vm_events.record(profile, "start requested", by=_identity.stamp())
             return {"ok": True, "state": "starting", "vm": name}
         if what == "stop":
             vms.begin_deallocate(rg, name)
-            vm_events.record(profile, "stop requested")
+            vm_events.record(profile, "stop requested", by=_identity.stamp())
             return {"ok": True, "state": "deallocating", "vm": name}
         iv = vms.instance_view(rg, name)
         state = model_registry.power_state(iv.statuses)
@@ -6438,7 +6438,8 @@ def api_models_vm_keep_trying(profile: str, body: KeepTryingBody = KeepTryingBod
         th = threading.Thread(target=_vm_keep_trying_loop, name=f"keep-trying-{profile}", daemon=True,
                               args=(profile, sub, rg, name, body.interval_min * 60, time.time() + body.max_hours * 3600, stop, status, topic))
         _vm_waiters[profile] = {"stop": stop, "status": status, "thread": th}
-    vm_events.record(profile, f"keep trying started (every {body.interval_min:g} min, up to {body.max_hours:g} h)")
+    vm_events.record(profile, f"keep trying started (every {body.interval_min:g} min, up to {body.max_hours:g} h)",
+                     by=_identity.stamp())
     th.start()
     return {"ok": True, "keep_trying": dict(status)}
 
@@ -6465,10 +6466,17 @@ def api_models_vm_keep_trying_status(profile: str):
 @app.get("/api/models/servers/{profile}/vm/history")
 def api_models_vm_history(profile: str, limit: int = Query(40, ge=1, le=500)):
     """When the server was started and stopped recently, as Dedust saw it:
-    the dashboard's own requests and every state change a poll observed."""
+    the dashboard's own requests and every state change a poll observed.
+    A request carries `by_name`: who pressed the button, where known."""
     from app import vm_events
     _models_profile(profile)
-    return {"profile": profile, "events": vm_events.recent(profile, limit)}
+    events = vm_events.recent(profile, limit)
+    people = _identity.people_names() if any(e.get("by") for e in events) else {}
+    for e in events:
+        by = e.pop("by", None)                    # the name, not the address, goes to the screen
+        if by:
+            e["by_name"] = "shared key" if by == "shared-key" else (people.get(by) or {}).get("name") or by.split("@")[0]
+    return {"profile": profile, "events": events}
 
 
 def _ssh_port_open(host: str, timeout: float = 2.0) -> bool:
