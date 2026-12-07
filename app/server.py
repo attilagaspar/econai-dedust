@@ -432,7 +432,12 @@ def api_people_set(email: str, body: PersonBody):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if body.roles:
-        _activity.note(person=email, roles=body.roles)
+        by_role: dict = {}                    # one short line for the log, however many projects
+        for project, role in body.roles.items():
+            by_role.setdefault(role or "default", []).append(str(project))
+        _activity.note(person=email, roles="; ".join(
+            f"{role}: {', '.join(names[:5])}" + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+            for role, names in by_role.items()))
     only_roles = body.roles and body.name is None and body.admin is None and body.blocked is None
     return {"ok": True, "person": person,
             "door": _access_list.status() if only_roles else _access_list.sync()}

@@ -940,3 +940,11 @@ totals/headers as non-records. Scoreboard counts clutter correctly.
   ranked first has too different a name but another has a close one; the
   batch reads 8 candidates per record. 3 tests more in
   `tests/test_record_resolve.py`.
+- Dec 7 — **People: one window per person for what they may do** (plan 08
+  Phase B step 3, screen). The People window now only lists people
+  (add, remove, default role, one line on each person's rights); a click
+  on a person opens their own window with the admin and blocked ticks
+  and the project list: tick projects (select / deselect all), then
+  view / edit / manage / no access sets all ticked ones in one call.
+  The log line for a role change is one short text. 2 tests more in
+  `tests/test_roles.py`.

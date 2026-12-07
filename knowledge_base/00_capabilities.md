@@ -766,7 +766,10 @@ single source of truth; a dataset is a **view** built on demand. Full design:
   role, *view* unless changed); admins, the shared key and a local
   instance may do everything. The server checks every request against the
   route's class in `app/access_policy.py` and refuses with the reason in
-  words. Set in the People window (default role; per person, per project).
+  words. The People window lists the people (add, remove, the default
+  role); clicking a person opens that person's window: admin and blocked
+  ticks, and the list of projects to tick (select / deselect all) and
+  set to view, edit, manage or no access in one go.
   A closed project is listed with a lock; whoever makes a project manages
   it. Screens hide the main controls a person may not use
   (`static/js/roles.js`, `data-needs`). In the editor a person who may

@@ -424,6 +424,17 @@ header span { color: #888; font-size: 0.85rem; }
   </div>
 </div>
 
+<!-- One person: admin, blocked, and what they may do in each project (admins) -->
+<div class="modal-bg" id="person-modal" onclick="if (event.target === this) closePersonModal()">
+  <div class="modal" style="width:720px;max-width:96vw;">
+    <h3>👤 <span id="pn-title"></span></h3>
+    <div id="pn-body"></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closePersonModal()">Close</button>
+    </div>
+  </div>
+</div>
+
 <!-- The activity log (admins) -->
 <div class="modal-bg" id="activity-modal" onclick="if (event.target === this) closeActivityModal()">
   <div class="modal" style="width:940px;max-width:96vw;">
@@ -1047,40 +1058,21 @@ async function _ppRender(msg) {
   try { d = await _notesApi('GET', '/api/people'); }
   catch (e) { body.innerHTML = `<p style="color:#f87171;font-size:0.85rem;">${escHtml(e.message)}</p>`; return; }
   const door = d.door || {};
-  const roleOpts = (cur, withDefault) => (withDefault ? [''] : []).concat(d.roles || []).map(r =>
-    `<option value="${r}" ${r === cur ? 'selected' : ''}>${r ? _roleWord(r) : 'default (' + _roleWord(d.default_role) + ')'}</option>`).join('');
+  const roleOpts = cur => (d.roles || []).map(r =>
+    `<option value="${r}" ${r === cur ? 'selected' : ''}>${_roleWord(r)}</option>`).join('');
   const rows = (d.people || []).map(p => {
     const em = escHtml(p.email), self = p.email === _me.id, fixed = p.admin_fixed;
-    const own = Object.entries(p.roles || {}).sort((a, b) => a[0].localeCompare(b[0]));
-    const open = _ppOpen === p.email;
-    // the person's own roles: one line per project where they differ from the default
-    const rolesRow = !open ? '' : `<tr><td colspan="7" style="background:#0c1930;padding:8px 10px 10px 22px;">
-        ${p.admin ? '<span style="color:#889;">An admin may do everything in every project.</span>' : `
-        ${own.map(([proj, r]) => `<div style="display:flex;gap:8px;align-items:center;margin-bottom:4px;">
-            <span style="flex:1;">${escHtml(proj)}</span>
-            <select class="pp-sel" onchange="_ppRole('${em}', '${escHtml(proj)}', this.value)">${roleOpts(r, true)}</select></div>`).join('')
-          || '<div style="color:#889;margin-bottom:6px;">The default in every project.</div>'}
-        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;">
-          <select class="pp-sel" id="pp-role-proj" style="flex:1;"><option value="">a project…</option>${
-            (d.projects || []).filter(n => !(n in (p.roles || {}))).map(n => `<option>${escHtml(n)}</option>`).join('')}</select>
-          <select class="pp-sel" id="pp-role-role">${roleOpts('edit', false)}</select>
-          <button class="btn btn-secondary" style="padding:2px 8px;" onclick="_ppRoleAdd('${em}')">Set</button>
-        </div>`}</td></tr>`;
+    const open = `data-em="${em}" onclick="openPersonModal(this.dataset.em)" style="cursor:pointer;" title="What this person may do: click to see and change"`;
     return `<tr class="${p.blocked ? 'blocked' : ''}">
-      <td>${em}${self ? ' <span style="color:#667;">(you)</span>' : ''}</td>
-      <td><input type="text" value="${escHtml(p.name || '')}" placeholder="name" onchange="_ppSet('${em}', {name: this.value})"></td>
-      <td style="text-align:center;" title="${fixed ? 'Set in the server\'s configuration: can only be changed there' : self ? 'You cannot remove your own admin right' : 'May manage people, and everything else on this instance'}">
-        <input type="checkbox" ${p.admin ? 'checked' : ''} ${fixed || self ? 'disabled' : ''} onchange="_ppSet('${em}', {admin: this.checked})"></td>
-      <td style="text-align:center;" title="${self || fixed ? 'Cannot be blocked here' : 'A blocked person is refused by this instance even if the sign-in page lets them through'}">
-        <input type="checkbox" ${p.blocked ? 'checked' : ''} ${fixed || self ? 'disabled' : ''} onchange="_ppSet('${em}', {blocked: this.checked})"></td>
-      <td style="white-space:nowrap;"><a href="#" style="color:#7fb0ff;text-decoration:none;" onclick="_ppOpen = ${open ? 'null' : `'${em}'`}; _ppRender(); return false;"
-            title="What this person may do in each project">${p.admin ? 'everything' : own.length ? `${own.length} of their own` : 'default'} ${open ? '▴' : '▾'}</a></td>
+      <td ${open}><a href="#" onclick="return false;" style="color:${p.blocked ? '#777' : '#7fb0ff'};text-decoration:none;">${em}</a>${self ? ' <span style="color:#667;">(you)</span>' : ''}</td>
+      <td ${open}>${escHtml(p.name || '')}</td>
+      <td ${open}>${_ppSummary(p, d)}</td>
       <td style="color:#889;white-space:nowrap;">${p.last_seen ? _fmtWhen(p.last_seen) : '<span style="color:#556;">never</span>'}</td>
       <td style="text-align:right;white-space:nowrap;">${self || fixed ? '' :
         (_ppArmed === p.email
           ? `<button class="btn btn-secondary" style="padding:2px 8px;background:#7f1d1d;" onclick="_ppRemove('${em}')">Remove — sure?</button>`
           : `<button class="btn btn-secondary" style="padding:2px 8px;" onclick="_ppArmed='${em}'; _ppRender()" title="${door.configured ? 'Take this person off the list: they no longer get in.' : 'Forget this person. It does not keep them out: block them, or remove them on the sign-in side.'}">Remove</button>`)}</td>
-    </tr>${rolesRow}`;
+    </tr>`;
   }).join('');
   // where this instance keeps the sign-in side's allow list, the people list IS the guest list
   const doorLine = !door.configured ? '' :
@@ -1099,11 +1091,12 @@ async function _ppRender(msg) {
       : `<p style="font-size:0.8rem;color:#888;margin:0 0 10px;">Who gets in at all is decided on the sign-in side. This list is what they are here: a person appears at their first visit, or when you add them.</p>`) +
     doorLine +
     `<div style="font-size:0.8rem;color:#bbb;margin:0 0 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-       <span>In every project, a person on this list may:</span>
-       <select class="pp-sel" onchange="_ppDefaultRole(this.value)" title="The default role. A person's own role in a project (under Projects) goes before it.">${roleOpts(d.default_role, false)}</select>
+       <span>Where nothing is set for a person, they may:</span>
+       <select class="pp-sel" onchange="_ppDefaultRole(this.value)" title="Applies in every project where the person has no setting of their own. Click a person to set what they may do, project by project.">${roleOpts(d.default_role)}</select>
        <span style="color:#778;" title="${_ROLE_HELP}">what do these mean? ⓘ</span>
      </div>
-     <table class="people-table"><tr><th>E-mail</th><th>Name</th><th style="text-align:center;">Admin</th><th style="text-align:center;">Blocked</th><th>Projects</th><th>Last seen</th><th></th></tr>${rows || '<tr><td colspan="7" style="color:#667;">Nobody yet.</td></tr>'}</table>
+     <table class="people-table"><tr><th>E-mail</th><th>Name</th><th>May</th><th>Last seen</th><th></th></tr>${rows || '<tr><td colspan="5" style="color:#667;">Nobody yet.</td></tr>'}</table>
+     <p style="font-size:0.76rem;color:#778;margin:6px 0 0;">Click a person to set what they may do.</p>
      <div style="display:flex;gap:8px;margin-top:12px;align-items:center;">
        <input id="pp-new" type="text" placeholder="e-mail address" style="flex:2;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
        <input id="pp-new-name" type="text" placeholder="name (optional)" style="flex:1;${inp}" onkeydown="if (event.key === 'Enter') _ppAdd()">
@@ -1118,32 +1111,117 @@ function _ppAfter(r, saved, andDoor) {
   if (door.ok === false) return {text: `${saved} Not synced with the sign-in page: ${door.error || 'unknown error'}`, err: true};
   return {text: saved + (andDoor ? ' ' + andDoor : '')};
 }
-async function _ppSet(email, patch) {
-  try {
-    const r = await _notesApi('PUT', '/api/people/' + encodeURIComponent(email), patch);
-    _ppArmed = null;
-    await _ppRender(_ppAfter(r, 'Saved.', 'blocked' in patch ? (patch.blocked ? 'They no longer get in.' : 'They can sign in again.') : ''));
-  } catch (e) { await _ppRender({text: e.message, err: true}); }
-}
 // roles: none < view < edit < manage, per project; the default applies where a person has none of their own
 const _ROLE_HELP = 'View: look at pages and data, export. Edit: also work on a page or a record (boxes, text, status, a model call on one cell). Manage: also whole-project runs, settings, imports, training and the GPU server. Nothing: the project is listed but closed.';
 function _roleWord(r) { return ({none: 'nothing', view: 'view', edit: 'edit', manage: 'manage'})[r] || r; }
-let _ppOpen = null;
-async function _ppRole(email, project, role) {
-  try {
-    await _notesApi('PUT', '/api/people/' + encodeURIComponent(email), {roles: {[project]: role || null}});
-    await _ppRender({text: role ? `${email} may now ${_roleWord(role) === 'nothing' ? 'do nothing' : _roleWord(role)} in ${project}.` : `${email} has the default role in ${project} again.`});
-  } catch (e) { await _ppRender({text: e.message, err: true}); }
+// one line on what a person may do, for the list
+function _ppSummary(p, d) {
+  if (p.blocked) return '<span style="color:#f87171;">blocked</span>';
+  if (p.admin) return '<span style="color:#f0c040;">admin</span>';
+  const n = {};
+  for (const proj of d.projects || []) { const r = (p.roles || {})[proj] || d.default_role; n[r] = (n[r] || 0) + 1; }
+  const have = ['manage', 'edit', 'view', 'none'].filter(r => n[r]);
+  if (!have.length) return _roleWord(d.default_role);
+  if (have.length === 1) return `${_roleWord(have[0])} in every project`;
+  return have.map(r => `${_roleWord(r)} ${n[r]}`).join(' · ');
 }
-async function _ppRoleAdd(email) {
-  const project = document.getElementById('pp-role-proj').value, role = document.getElementById('pp-role-role').value;
-  if (!project) { await _ppRender({text: 'Choose a project first.', err: true}); return; }
-  await _ppRole(email, project, role);
+// ── One person: admin, blocked, and what they may do in each project ──
+let _pnEmail = null, _pnTicked = new Set();
+function closePersonModal() {
+  document.getElementById('person-modal').classList.remove('open');
+  if (document.getElementById('people-modal').classList.contains('open')) _ppRender();
+}
+async function openPersonModal(email) {
+  _pnEmail = email; _pnTicked = new Set(); _ppArmed = null;
+  document.getElementById('person-modal').classList.add('open');
+  await _pnRender();
+}
+const _PN_ROLE_COLOR = {manage: '#f0c040', edit: '#86efac', view: '#cdd', none: '#777'};
+async function _pnRender(msg) {
+  const body = document.getElementById('pn-body');
+  const list = document.getElementById('pn-list'), top = list ? list.scrollTop : 0;
+  let d;
+  try { d = await _notesApi('GET', '/api/people'); }
+  catch (e) { body.innerHTML = `<p style="color:#f87171;font-size:0.85rem;">${escHtml(e.message)}</p>`; return; }
+  const p = (d.people || []).find(x => x.email === _pnEmail);
+  if (!p) { closePersonModal(); return; }
+  const self = p.email === _me.id, fixed = p.admin_fixed, locked = self || fixed;
+  document.getElementById('pn-title').textContent = p.email + (self ? ' (you)' : '');
+  const projects = d.projects || [];
+  _pnTicked = new Set([..._pnTicked].filter(n => projects.includes(n)));
+  const rows = projects.map(n => {
+    const own = (p.roles || {})[n], r = own || d.default_role;
+    return `<tr data-p="${escHtml(n)}" onclick="_pnTick(this, event)" style="cursor:pointer;">
+      <td style="width:26px;"><input type="checkbox" ${_pnTicked.has(n) ? 'checked' : ''}></td>
+      <td>${escHtml(n)}</td>
+      <td style="white-space:nowrap;color:${_PN_ROLE_COLOR[r] || '#cdd'};">${_roleWord(r)}${own ? '' : ' <span style="color:#667;" title="Nothing is set for this person here, so the setting for everyone applies">(not set)</span>'}</td></tr>`;
+  }).join('');
+  const inp = 'background:#0d1b35;border:1px solid #1c3566;color:#ddd;border-radius:4px;padding:5px 8px;font-size:0.8rem;';
+  const tick = (key, on, label, why) => `<label style="display:flex;gap:6px;align-items:center;${locked ? 'color:#778;' : ''}" title="${why}">
+      <input type="checkbox" ${on ? 'checked' : ''} ${locked ? 'disabled' : ''} onchange="_pnSet({${key}: this.checked})"> ${label}</label>`;
+  const btn = (role, label) => `<button class="btn btn-secondary pn-set" style="padding:3px 10px;" onclick="_pnRole('${role}')">${label}</button>`;
+  body.innerHTML =
+    `<div style="display:flex;gap:10px;align-items:center;font-size:0.8rem;color:#bbb;margin:0 0 12px;">
+       <span>Name</span><input type="text" value="${escHtml(p.name || '')}" placeholder="name" style="flex:1;${inp}" onchange="_pnSet({name: this.value})">
+     </div>
+     <div style="display:flex;gap:26px;font-size:0.85rem;color:#ddd;margin:0 0 14px;">
+       ${tick('admin', p.admin, 'Admin', fixed ? "Set in the server's configuration: can only be changed there" : self ? 'You cannot remove your own admin right' : 'May do everything in every project, and manages the people of this instance')}
+       ${tick('blocked', p.blocked, 'Blocked', locked ? 'Cannot be blocked here' : 'A blocked person does not get in')}
+     </div>` +
+    (p.admin
+      ? '<p style="font-size:0.82rem;color:#889;margin:0;">An admin may do everything in every project.</p>'
+      : `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:0.8rem;color:#bbb;margin:0 0 8px;">
+           <button class="btn btn-secondary" style="padding:3px 10px;" onclick="_pnAll(true)">Select all</button>
+           <button class="btn btn-secondary" style="padding:3px 10px;" onclick="_pnAll(false)">Deselect all</button>
+           <span style="margin-left:auto;">Set the <b id="pn-n">0</b> ticked to:</span>
+           ${btn('view', 'view')}${btn('edit', 'edit')}${btn('manage', 'manage')}${btn('none', 'no access')}
+           <span style="color:#778;" title="${_ROLE_HELP}">ⓘ</span>
+         </div>
+         <div id="pn-list" style="max-height:48vh;overflow:auto;border:1px solid #12284d;border-radius:4px;">
+           <table class="people-table"><tr><th></th><th>Project</th><th>May</th></tr>${rows || '<tr><td colspan="3" style="color:#667;">No projects yet.</td></tr>'}</table>
+         </div>`) +
+    `<div id="pn-msg" style="font-size:0.8rem;margin-top:8px;min-height:1.1em;color:${msg && msg.err ? '#f87171' : '#86efac'};">${msg ? escHtml(msg.text) : ''}</div>`;
+  const now = document.getElementById('pn-list');
+  if (now) now.scrollTop = top;
+  _pnCount();
+}
+function _pnCount() {
+  const n = document.getElementById('pn-n');
+  if (n) n.textContent = _pnTicked.size;
+  document.querySelectorAll('#pn-body .pn-set').forEach(b => { b.disabled = !_pnTicked.size; b.style.opacity = _pnTicked.size ? '' : '0.45'; });
+}
+function _pnTick(tr, ev) {
+  const box = tr.querySelector('input[type=checkbox]');
+  if (ev.target !== box) box.checked = !box.checked;
+  if (box.checked) _pnTicked.add(tr.dataset.p); else _pnTicked.delete(tr.dataset.p);
+  _pnCount();
+}
+function _pnAll(on) {
+  document.querySelectorAll('#pn-list tr[data-p]').forEach(tr => {
+    tr.querySelector('input[type=checkbox]').checked = on;
+    if (on) _pnTicked.add(tr.dataset.p); else _pnTicked.delete(tr.dataset.p);
+  });
+  _pnCount();
+}
+async function _pnSet(patch) {
+  try {
+    const r = await _notesApi('PUT', '/api/people/' + encodeURIComponent(_pnEmail), patch);
+    await _pnRender(_ppAfter(r, 'Saved.', 'blocked' in patch ? (patch.blocked ? 'They no longer get in.' : 'They can sign in again.') : ''));
+  } catch (e) { await _pnRender({text: e.message, err: true}); }
+}
+async function _pnRole(role) {
+  const names = [..._pnTicked];
+  if (!names.length) return;
+  try {
+    await _notesApi('PUT', '/api/people/' + encodeURIComponent(_pnEmail), {roles: Object.fromEntries(names.map(n => [n, role]))});
+    const where = names.length === 1 ? names[0] : `${names.length} projects`;
+    await _pnRender({text: role === 'none' ? `No access to ${where} any more.` : `May now ${_roleWord(role)} in ${where}.`});
+  } catch (e) { await _pnRender({text: e.message, err: true}); }
 }
 async function _ppDefaultRole(role) {
   try {
     await _notesApi('PUT', '/api/people-default-role', {role});
-    await _ppRender({text: `Saved. In every project, a person may now ${_roleWord(role) === 'nothing' ? 'do nothing' : _roleWord(role)} unless they have a role of their own there.`});
+    await _ppRender({text: `Saved. A person may now ${_roleWord(role) === 'nothing' ? 'do nothing' : _roleWord(role)} in every project where nothing is set for them.`});
   } catch (e) { await _ppRender({text: e.message, err: true}); }
 }
 async function _ppAdd() {

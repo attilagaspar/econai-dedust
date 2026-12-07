@@ -237,6 +237,43 @@ def test_the_trash_and_the_projects_folder_itself_are_for_admins(signin, keys):
         assert signin.get("/api/pages", params={"folder": folder}, headers=anna).status_code == 403
 
 
+def test_one_call_sets_a_person_in_many_projects_and_the_log_line_stays_short(signin, keys, proj, monkeypatch, tmp_path):
+    """The person window: tick projects, press a role. One call carries
+    them all; projects not named keep what they had; the log gets one
+    short line however many projects there were."""
+    from app import activity
+    monkeypatch.setenv("DEDUST_ACTIVITY_DIR", str(tmp_path / "log"))
+    name, ann = proj
+    boss = _hdr(keys, "boss@example.org")
+    _role(signin, keys, "kept", "manage")
+    many = {f"p{i}": "edit" for i in range(8)}
+    r = signin.put(f"/api/people/{ANNA}", headers=boss, json={"roles": {name: "edit", **many}})
+    assert r.status_code == 200 and r.json()["person"]["roles"] == {"kept": "manage", name: "edit", **many}
+    r = signin.put(f"/api/people/{ANNA}", headers=boss, json={"roles": {name: "none", "p0": "view"}})
+    roles = r.json()["person"]["roles"]
+    assert (roles[name], roles["p0"], roles["p1"], roles["kept"]) == ("none", "view", "edit", "manage")
+    assert signin.get("/api/pages", params={"folder": ann}, headers=_hdr(keys, ANNA)).status_code == 403
+    lines = [x["detail"]["roles"] for x in signin.get("/api/activity", headers=boss).json()["rows"]
+             if (x.get("detail") or {}).get("roles")]
+    assert lines[0] == f"none: {name}; view: p0"
+    assert lines[1] == f"edit: {name}, p0, p1, p2, p3 and 4 more"
+    activity._EDITS.clear()
+
+
+def test_the_person_window_is_where_rights_are_set():
+    """Screen: the people list only lists (click a person); one person's
+    window holds admin, blocked, and the projects to tick and set."""
+    from pathlib import Path
+    import app.server as server
+    html = (Path(server.__file__).parent / "static" / "dashboard.html").read_text(encoding="utf-8")
+    assert 'id="person-modal"' in html and "openPersonModal(this.dataset.em)" in html
+    for word in ("_pnAll(true)", "_pnAll(false)", "btn('view', 'view')", "btn('edit', 'edit')", "btn('manage', 'manage')",
+                 "tick('admin'", "tick('blocked'"):
+        assert word in html, word
+    listing = html[html.index("async function _ppRender"):html.index("function _ppAfter")]
+    assert "checkbox" not in listing                # no admin / blocked ticks in the list any more
+
+
 def test_the_editor_is_locked_on_screen_for_a_person_who_may_only_view():
     """The screen side of view-only: the editor's editing buttons are tagged
     (js/roles.js hides them from a person below edit), the editor switches

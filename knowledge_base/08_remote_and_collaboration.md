@@ -265,9 +265,16 @@ A log of operations, not a history of every edit.
   trash and `projects/` itself are admin-only as folders.
 - **Who makes a project manages it** (new, clone, inbox import with
   create); a rename moves everybody's role along.
-- **Screen.** People window: the default role, and per person the
-  projects where they differ from it. A person who is not an admin sees
-  their own rights there. `/api/projects` carries the caller's `role`; a
+- **Screen.** The People window is the list of people only (add,
+  remove, sync with the sign-in side, the default role, and one line on
+  what each person may do). Clicking a person opens **that person's
+  window** (2026-12-07, Attila: the invitation window and the
+  permission window must not be one): name, the admin and blocked
+  ticks, and every project with what the person may do there; tick any
+  number (select all / deselect all) and press view, edit, manage or no
+  access. One `PUT /api/people/{email}` carries all ticked projects;
+  the activity log gets one short line. A person who is not an admin
+  sees their own rights in the People window. `/api/projects` carries the caller's `role`; a
   project with `none` is listed with a lock and does not open. `/api/me`
   carries `default_role`, `roles`, `any_edit`, `any_manage`.
   `static/js/roles.js` (loaded by every page) shows the reason of any 403
