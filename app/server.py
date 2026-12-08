@@ -2963,6 +2963,46 @@ def _merge_shape_fields(jf, idx: int, fields: dict) -> bool:
         return True
 
 
+def _fold_structured(jf, idx: int, parsed: dict, schema_name, model, ts, extra=None):
+    """Fold a model's JSON answer into the shape's ONE structured object
+    (app/structured.py), read fresh under the merge lock so parallel runs
+    and other schemas' fields are not lost. Returns the stored object, None
+    when the page or shape is gone; raises FieldClash when the answer names
+    a field the object already holds from elsewhere (nothing is written)."""
+    from app import structured as _st
+    with _SHAPE_MERGE_LOCK:
+        try:
+            data = json.loads(Path(jf).read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        shapes = data.get("shapes", [])
+        if idx < 0 or idx >= len(shapes):
+            return None
+        obj = _st.fold(shapes[idx].get("structured"), parsed, schema_name, model, ts, extra)
+        shapes[idx]["structured"] = obj
+        _write_json(jf, data)
+        return obj
+
+
+def _clash_detail(rows: list, what: str = "record", lead: str = "Nothing was written: ") -> str:
+    """One sentence for a refused run. rows = [{"id", "clashes": [{"field",
+    "owner"}]}] (id = record id, or "stem#idx" for a box)."""
+    by = {}
+    for r in rows:
+        for c in r["clashes"]:
+            by.setdefault((c["field"], c.get("owner")), []).append(r["id"])
+    parts = []
+    for (field, owner), ids in by.items():
+        src = f'from schema "{owner}"' if owner else "added by hand"
+        shown = ", ".join(str(i) for i in ids[:8]) + ("…" if len(ids) > 8 else "")
+        parts.append(f'field "{field}" is already there ({src}) in {len(ids)} {what}(s): {shown}')
+    text = "; ".join(parts)
+    if not lead:
+        text = text[:1].upper() + text[1:]
+    return (lead + text +
+            ". Two schemas cannot write the same field: rename the field in one of them.")
+
+
 # ---------------------------------------------------------------------------
 # Overnight LLM batches (OpenAI / Azure Batch API — 50% price, ≤24h)
 # A separate lane from the live batch: requests are packaged into one file,
@@ -3458,8 +3498,14 @@ def api_llm_batch_apply(folder: str = Query(...), job: str = Query(...)):
     if j.get("kind") == "records":
         # Record lane (13 §1b): one answer per record, stored on the head
         # fragment exactly like the live extract-records path.
+        # The answer is folded into the record's ONE object; a record that
+        # meanwhile holds one of the fields from elsewhere is a clash: the
+        # job's on_clash says whether nothing is applied ("stop") or that
+        # record is left out and named ("skip").
         from app import record_extract as _rx
+        from app import structured as _st
         applied, bad_json = 0, 0
+        todo, clashed, _pages = [], [], {}
         for cid, text in answers.items():
             gid_s = cid.split("|", 1)[1] if cid.startswith("rec|") else None
             m = meta.get(gid_s) if gid_s is not None else None
@@ -3474,14 +3520,28 @@ def api_llm_batch_apply(folder: str = Query(...), job: str = Query(...)):
             jf = d / f"{m['stem']}.json"
             if not jf.exists():
                 failed.append(cid); continue
+            if m["stem"] not in _pages:
+                try:
+                    _pages[m["stem"]] = json.loads(jf.read_text(encoding="utf-8")).get("shapes") or []
+                except Exception:
+                    _pages[m["stem"]] = None
+            shapes_now = _pages[m["stem"]]
+            if shapes_now is None or not (0 <= m["idx"] < len(shapes_now)):
+                failed.append(cid); continue
+            cl = _st.clashes(shapes_now[m["idx"]].get("structured"), j.get("schema_name"), list(parsed))
+            if cl:
+                clashed.append({"id": int(gid_s), "clashes": cl}); continue
+            todo.append((cid, gid_s, m, jf, parsed))
+        if clashed and (j.get("on_clash") or "stop") == "stop":
+            raise HTTPException(status_code=409, detail=_clash_detail(clashed))
+        for cid, gid_s, m, jf, parsed in todo:
             try:
-                prev = json.loads(jf.read_text(encoding="utf-8"))["shapes"][m["idx"]].get("structured")
-            except Exception:
-                prev = None
-            payload = _rx.structured_payload(parsed, j.get("schema_name"), j["model"], timestamp,
-                                             {"fragments": m.get("fragments") or []}, int(gid_s), prev)
-            payload["batch_job"] = j["id"]
-            if _merge_shape_fields(jf, m["idx"], {"structured": payload}):
+                payload = _fold_structured(jf, m["idx"], parsed, j.get("schema_name"), j["model"], timestamp,
+                                           {"record": _rx.record_note({"fragments": m.get("fragments") or []}, int(gid_s)),
+                                            "batch_job": j["id"]})
+            except _st.FieldClash as e:
+                clashed.append({"id": int(gid_s), "clashes": e.clashes}); continue
+            if payload is not None:
                 applied += 1
             else:
                 failed.append(cid)
@@ -3493,13 +3553,42 @@ def api_llm_batch_apply(folder: str = Query(...), job: str = Query(...)):
                 j2["applied_cells"] = applied; j2["failed_requests"] = len(failed)
                 _llm_jobs_save(folder, jobs)
         return {"ok": True, "applied_cells": applied, "failed_requests": len(failed),
-                "bad_json": bad_json, "failed_ids": failed[:50], "unit": "records"}
+                "bad_json": bad_json, "failed_ids": failed[:50], "unit": "records",
+                "n_clash": len(clashed), "clashes": clashed[:200],
+                "clash_text": _clash_detail(clashed, lead="Left out: ") if clashed else None}
 
     # group per page, write each page once under the merge lock
     per_stem = defaultdict(dict)          # stem -> idx -> {row -> text}
     for cid, text in answers.items():
         stem, idx, row = cid.rsplit("|", 2)
         per_stem[stem].setdefault(int(idx), {})[int(row)] = text
+
+    from app import structured as _st
+    if json_mode:
+        # one object per box: a field that is already there from another
+        # schema is a clash — nothing is applied (same rule as the records)
+        clashed = []
+        for stem, shapes_res in per_stem.items():
+            jf = d / f"{stem}.json"
+            if not jf.exists():
+                continue
+            try:
+                shapes_now = json.loads(jf.read_text(encoding="utf-8")).get("shapes", [])
+            except Exception:
+                continue
+            for idx, rows_res in shapes_res.items():
+                if idx < 0 or idx >= len(shapes_now):
+                    continue
+                try:
+                    parsed = json.loads(rows_res.get(-1, ""))
+                except Exception:
+                    continue
+                if isinstance(parsed, dict):
+                    cl = _st.clashes(shapes_now[idx].get("structured"), j.get("schema_name"), list(parsed))
+                    if cl:
+                        clashed.append({"id": f"{stem}#{idx}", "clashes": cl})
+        if clashed:
+            raise HTTPException(status_code=409, detail=_clash_detail(clashed, "box"))
 
     applied, bad_json = 0, 0
     for stem, shapes_res in per_stem.items():
@@ -3528,16 +3617,11 @@ def api_llm_batch_apply(folder: str = Query(...), job: str = Query(...)):
                 elif json_mode:
                     try:
                         parsed = json.loads(rows_res.get(-1, ""))
-                    except Exception:
+                        shape["structured"] = _st.fold(shape.get("structured"), parsed, j.get("schema_name"),
+                                                       j["model"], timestamp, {"batch_job": j["id"]})
+                    except Exception:      # not JSON, not an object, or a clash that arrived meanwhile
                         bad_json += 1
                         continue
-                    prev = shape.get("structured") or {}
-                    shape["structured"] = {
-                        "schema_name": j.get("schema_name"), "llm": parsed,
-                        "data": prev.get("data") if prev.get("edited") else parsed,
-                        "edited": bool(prev.get("edited")),
-                        "model": j["model"], "ts": timestamp, "batch_job": j["id"],
-                    }
                 else:
                     result = rows_res.get(-1, "")
                     shape["openai_output"] = {
@@ -4753,6 +4837,14 @@ def api_llm_cell(
 
     json_mode = bool(body.json_schema)
     use_cache = cached and not dry_run
+    if json_mode and not dry_run:
+        # one object per box: a field that is already there from another
+        # schema is a clash — refused before the model is called
+        from app import structured as _st
+        _cl = _st.clashes(shape.get("structured"), body.schema_name, _st.schema_fields(body.json_schema))
+        if _cl:
+            raise HTTPException(status_code=409, detail=_clash_detail(
+                [{"id": f"{stem}#{idx}", "clashes": _cl}], "box"))
     try:
         client = _make_llm_client(model)
         if json_mode:
@@ -4783,20 +4875,20 @@ def api_llm_cell(
         except Exception as exc:
             raise HTTPException(status_code=503,
                 detail=f"LLM did not return valid JSON: {exc}. Raw: {result[:200]}")
+        stored = None
         if not dry_run:
-            prev = shape.get("structured") or {}
-            shape["structured"] = {
-                "schema_name": body.schema_name,
-                "llm":   parsed,
-                # keep an existing human-edited `data` only if the user had one;
-                # otherwise seed it with the fresh LLM output
-                "data":  prev.get("data") if prev.get("edited") else parsed,
-                "edited": bool(prev.get("edited")),
-                "model": model, "ts": timestamp,
-            }
-            # merge-write: parallel runs on the same page must not clobber
-            _merge_shape_fields(jf, idx, {"structured": shape["structured"]})
-        return {"structured": parsed, "schema_name": body.schema_name,
+            # folded into the box's ONE object (other schemas' fields and
+            # hand-edited fields stay); read fresh under the merge lock so
+            # parallel runs on the same page do not clobber each other
+            from app import structured as _st
+            try:
+                stored = _fold_structured(jf, idx, parsed, body.schema_name, model, timestamp)
+            except _st.FieldClash as e:
+                raise HTTPException(status_code=409, detail=_clash_detail(
+                    [{"id": f"{stem}#{idx}", "clashes": e.clashes}], "box"))
+            except ValueError as e:
+                raise HTTPException(status_code=503, detail=f"LLM did not return a JSON object: {e}")
+        return {"structured": parsed, "stored": stored, "schema_name": body.schema_name,
                 "model": model, "mode": mode, "timestamp": timestamp,
                 "tokens_in": tokens_in, "tokens_out": tokens_out,
                 "cached": from_cache}
@@ -7584,7 +7676,19 @@ def api_save_schema(folder: str = Query(...), name: str = Query(...),
     fname = _safe_schema_name(name)
     (sdir / f"{fname}.json").write_text(
         json.dumps(schema_obj, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"ok": True, "name": fname}
+    # a field can be written by one schema only (app/structured.py): say
+    # which fields of this schema another schema of the project also names
+    from app import structured as _st
+    mine, shared = set(_st.schema_fields(schema_obj)), []
+    for p in sorted(sdir.glob("*.json")):
+        if p.stem == fname:
+            continue
+        try:
+            other = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        shared += [{"field": f, "schema": p.stem} for f in _st.schema_fields(other) if f in mine]
+    return {"ok": True, "name": fname, "shared_fields": shared}
 
 
 @app.get("/api/schemas/catalog")
@@ -7662,13 +7766,12 @@ def api_shape_structured(folder: str = Query(...), stem: str = Query(...),
         shape.pop("structured", None)
         _write_json(jf, data)
         return {"ok": True, "structured": None}
-    st = shape.get("structured") or {}
-    st["data"]   = body.data
-    st["edited"] = True
-    if body.schema_name is not None:
-        st["schema_name"] = body.schema_name
+    # every top-level field whose value changed is marked as edited by hand:
+    # a later run of its schema leaves it alone (app/structured.py)
+    from app import structured as _st
     import datetime as _dt
-    st["ts_edited"] = _dt.datetime.utcnow().isoformat() + "Z"
+    st = _st.apply_edit(shape.get("structured"), body.data, body.schema_name,
+                        _dt.datetime.utcnow().isoformat() + "Z")
     shape["structured"] = st
     _write_json(jf, data)
     return {"ok": True, "structured": st}
@@ -12087,7 +12190,11 @@ class ExtractRecordsRequest(BaseModel):
     prompt:        Optional[str] = None           # default: record_extract.DEFAULT_PROMPT
     record_ids:    Optional[list[int]] = None     # default: every record (after `pattern`)
     pattern:       Optional[str] = None           # regex on the HEAD fragment's stem
-    overwrite:     bool = False                   # re-run records that already have this schema
+    overwrite:     bool = False                   # "Replace": run again on records that already have
+                                                  # this schema (off: they are left out)
+    on_clash:      str = "stop"                   # a record that already holds one of the schema's
+                                                  # fields from elsewhere: "stop" = the run does not
+                                                  # start; "skip" = that record is left out and named
     max_fragments: int = 8                        # images per call; later fragments text-only
     with_text:     bool = True                    # attach the pages' text per fragment
     cached:        bool = True                    # reuse identical past answers
@@ -12096,8 +12203,13 @@ class ExtractRecordsRequest(BaseModel):
 
 def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
     """What the live run and the batch submit share: schema, pages, the
-    records to send (after `record_ids` / `pattern` / existing-schema skip)."""
+    records to send (after `record_ids` / `pattern` / existing-schema skip),
+    and the records that already hold one of the schema's fields from
+    elsewhere (`clashed`; under on_clash "skip" they are in `skipped` too)."""
     from app import records as _records
+    from app import structured as _st
+    if body.on_clash not in ("stop", "skip"):
+        raise HTTPException(status_code=400, detail='on_clash must be "stop" or "skip"')
     try:
         cfg = load_config(name)
     except FileNotFoundError as e:
@@ -12121,7 +12233,8 @@ def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
     stem_order = {s: i for i, (s, _) in enumerate(pages)}
     coll = _records.collect_records(pages, label, mode, stem_order)
     wanted = set(body.record_ids) if body.record_ids is not None else None
-    plan, skipped = [], []
+    fields = _st.schema_fields(schema)
+    plan, skipped, clashed = [], [], []
     for gid in sorted(coll["records"]):
         r = coll["records"][gid]
         head = r["fragments"][0]
@@ -12131,11 +12244,17 @@ def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
             continue
         head_shapes = (by_stem.get(head["stem"]) or {}).get("shapes") or []
         prev = head_shapes[head["idx"]].get("structured") if 0 <= head["idx"] < len(head_shapes) else None
-        if prev and not body.overwrite and prev.get("schema_name") == body.schema_name:
+        if prev and not body.overwrite and _st.has_schema(prev, body.schema_name):
             skipped.append({"id": gid, "reason": "has this schema"})
             continue
+        cl = _st.clashes(prev, body.schema_name, fields)
+        if cl:
+            clashed.append({"id": gid, "name": r["name"], "clashes": cl})
+            if body.on_clash == "skip":
+                skipped.append({"id": gid, "reason": _st.clash_text(cl)})
+            continue
         plan.append((gid, r, head, prev))
-    return label, ann, by_stem, schema, coll, plan, skipped
+    return label, ann, by_stem, schema, coll, plan, skipped, clashed
 
 
 @app.post("/api/project/{name}/extract-records/submit")
@@ -12151,16 +12270,20 @@ def api_extract_records_submit(name: str, body: ExtractRecordsRequest):
         raise HTTPException(status_code=400,
             detail="Batch jobs need an OpenAI-hosted (or Azure) model — "
                    "TK/local models have no batch service.")
-    label, ann, by_stem, schema, coll, plan, skipped = _plan_record_extraction(name, body)
+    label, ann, by_stem, schema, coll, plan, skipped, clashed = _plan_record_extraction(name, body)
+    if clashed and body.on_clash == "stop":
+        raise HTTPException(status_code=409, detail=_clash_detail(clashed))
     if not plan:
         raise HTTPException(status_code=400, detail="No records to send"
-                            + (f" ({len(skipped)} already carry this schema)" if skipped else ""))
+                            + (f" ({len(skipped)} left out: they have this schema already, "
+                               f"or one of its fields from elsewhere)" if skipped else ""))
     client = _make_llm_client(body.model)
     provider = _batch_provider(body.model)
     rf = _json_schema_response_format(schema, body.schema_name or "record", True)
     job_base = {"kind": "records", "model": body.model, "mode": "records",
                 "prompt": body.prompt or _rx.DEFAULT_PROMPT, "json": True,
-                "schema_name": body.schema_name, "record_label": label, "project": name}
+                "schema_name": body.schema_name, "record_label": label, "project": name,
+                "on_clash": body.on_clash}
 
     def lines():
         for gid, r, head, prev in plan:
@@ -12180,13 +12303,23 @@ def api_extract_records(name: str, body: ExtractRecordsRequest):
     (group_id), send ALL its fragments in reading order — crop image + the
     text the pages hold for it — in ONE schema-constrained LLM call and
     store the object on the record's head fragment as `structured` (with a
-    `record` key naming the fragments). Human-edited `data` survives a
-    re-run. Records already carrying this schema are skipped unless
-    `overwrite`. A dry run returns the plan (records, fragments, text yes/no)
-    without calling the model. Meant to be called in chunks (`record_ids`)
-    by the batch op, which shows progress."""
+    `record` key naming the fragments). A record keeps ONE object: the
+    answer is folded into what is there (app/structured.py) — fields of
+    other schemas stay, fields edited by hand stay. Records already carrying
+    this schema are left out unless `overwrite` ("Replace"), which replaces
+    what this schema wrote before. A record that already holds one of the
+    schema's fields from elsewhere is a clash: under on_clash "stop" (the
+    default) nothing runs — a dry run lists them (`clashes`), a real call
+    answers 409 before the first model call; under "skip" those records are
+    left out and named in `skipped`. A dry run returns the plan (records,
+    fragments, text yes/no) without calling the model. Meant to be called
+    in chunks (`record_ids`) by the batch op, which shows progress."""
     from app import record_extract as _rx
-    label, ann, by_stem, schema, coll, plan, skipped = _plan_record_extraction(name, body)
+    from app import structured as _st
+    label, ann, by_stem, schema, coll, plan, skipped, clashed = _plan_record_extraction(name, body)
+    blocked = bool(clashed) and body.on_clash == "stop"
+    if blocked and not body.dry_run:
+        raise HTTPException(status_code=409, detail=_clash_detail(clashed))
 
     items, failures = [], []
     tokens_in = tokens_out = 0
@@ -12217,10 +12350,19 @@ def api_extract_records(name: str, body: ExtractRecordsRequest):
             tokens_out += getattr(u, "completion_tokens", 0) or 0
             n_cached += 1 if getattr(resp, "cached", False) else 0
             ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            payload = _rx.structured_payload(parsed, body.schema_name, body.model, ts, r, gid, prev)
-            if not _merge_shape_fields(ann / f"{head['stem']}.json", head["idx"], {"structured": payload}):
+            payload = _fold_structured(ann / f"{head['stem']}.json", head["idx"], parsed,
+                                       body.schema_name, body.model, ts,
+                                       {"record": _rx.record_note(r, gid)})
+            if payload is None:
                 raise RuntimeError("could not write the head fragment")
-            items.append({**item, "ok": True, "data": payload["data"]})
+            items.append({**item, "ok": True, "data": {k: payload["data"].get(k) for k in parsed}})
+        except _st.FieldClash as e:
+            # the field arrived between the plan and the write
+            if body.on_clash == "stop":
+                raise HTTPException(status_code=409, detail=_clash_detail(
+                    [{"id": gid, "clashes": e.clashes}]))
+            skipped.append({"id": gid, "reason": str(e)})
+            clashed.append({"id": gid, "name": r["name"], "clashes": e.clashes})
         except Exception as e:
             failures.append({"id": gid, "error": str(e)[:300]})
             items.append({**item, "ok": False, "error": str(e)[:300]})
@@ -12228,6 +12370,10 @@ def api_extract_records(name: str, body: ExtractRecordsRequest):
             "dry_run": body.dry_run, "n_records": len(coll["records"]),
             "n_planned": len(plan), "n_done": sum(1 for i in items if i.get("ok")),
             "n_failed": len(failures), "n_skipped": len(skipped), "skipped": skipped,
+            "n_has_schema": sum(1 for s in skipped if s["reason"] == "has this schema"),
+            "n_clash": len(clashed), "clashes": clashed, "blocked": blocked,
+            "clash_text": _clash_detail(clashed, lead="") if clashed else None,
+            "fields": _st.schema_fields(schema),
             "failures": failures, "tokens_in": tokens_in, "tokens_out": tokens_out,
             "n_cached": n_cached, "items": items}
 

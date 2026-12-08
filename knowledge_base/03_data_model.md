@@ -102,10 +102,17 @@ Page flags steering resolution:
 ## Structured extraction (`shape.structured`)
 
 ```jsonc
-{ "schema_name": "product_catalog", "llm": {...}, "data": {...},
-  "edited": true, "model": "gpt-...", "ts": "..." }
+{ "schema_name": "identity",                 // the first schema (old readers)
+  "schemas": ["identity", "officers"],       // every schema that wrote, in order
+  "parts": { "identity": {"fields": ["name", "seat"], "model": "gpt-...", "ts": "..."},
+             "officers": {"fields": ["officers"], "model": "...", "ts": "...", "batch_job": "..."} },
+  "llm":  {...},                             // the model's answers, all fields
+  "data": {...},                             // the same with the hand edits: THE object
+  "edited": true, "edited_fields": ["seat"], // marked per top-level field
+  "model": "gpt-...", "ts": "...",           // the last run
+  "record": {...} }                          // record-level objects only
 ```
-`data` is the human-authoritative copy; kept across LLM re-runs when `edited`. Schemas in `projects/<p>/schemas/*.json`.
+One object per shape (`app/structured.py`, 2026-12-08). A field belongs to the schema that wrote it; a run with another schema is folded in and leaves the rest alone; the same schema again replaces its own fields except the hand-edited ones; a field that is already there from elsewhere is a clash (the caller stops, or leaves the record out), never a silent merge. An object written before `parts` existed reads as one part owned by its `schema_name`, and its whole-object `edited` as "every field that differs from `llm`"; it is rewritten in the new shape the next time something writes to it. Schemas in `projects/<p>/schemas/*.json`.
 
 ## Page-level flags
 

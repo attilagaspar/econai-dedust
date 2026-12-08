@@ -6,6 +6,36 @@ let _structTreeOn = false;
 
 function _jsonModeOn() { return document.getElementById('llm-json-toggle')?.checked; }
 
+// One JSON per box, extended schema by schema (app/structured.py): who wrote
+// which fields. An object from before `parts` is one part of its schema_name.
+function _structParts(st) {
+  if (!st || typeof st !== 'object') return {};
+  if (st.parts && typeof st.parts === 'object') return st.parts;
+  const src = (st.llm && typeof st.llm === 'object' && Object.keys(st.llm).length) ? st.llm : st.data;
+  if (!src || typeof src !== 'object') return {};
+  return {[st.schema_name || '(unnamed)']: {fields: Object.keys(src), model: st.model, ts: st.ts}};
+}
+function _structHasSchema(st, name) {
+  return Object.prototype.hasOwnProperty.call(_structParts(st), name || '(unnamed)');
+}
+function _structSchemaNames(st) { return Object.keys(_structParts(st)).filter(n => n !== '(unnamed)'); }
+function _structEditedFields(st) {
+  if (!st) return [];
+  if (Array.isArray(st.edited_fields)) return st.edited_fields;
+  if (!st.edited) return [];
+  const d = st.data || {}, l = st.llm || {};
+  return [...new Set([...Object.keys(d), ...Object.keys(l)])].filter(k => JSON.stringify(d[k]) !== JSON.stringify(l[k]));
+}
+// "identity (gpt-4o, 2026-12-07) + officers (…) · ✎ by hand: seat"
+function _structWho(st) {
+  const parts = _structParts(st);
+  const names = Object.keys(parts);
+  if (!names.length) return '';
+  const who = names.map(n => `${n} (${[parts[n].model, String(parts[n].ts || '').slice(0, 10)].filter(Boolean).join(', ')})`).join(' + ');
+  const ef = _structEditedFields(st);
+  return who + (ef.length ? ` · ✎ by hand: ${ef.join(', ')}` : '');
+}
+
 function onJsonModeToggle() {
   const on = _jsonModeOn();
   document.getElementById('llm-json-area').style.display = on ? 'flex' : 'none';
@@ -143,7 +173,15 @@ async function saveSchema() {
     const d = await r.json();
     await reloadSchemas();
     document.getElementById('llm-schema-select').value = d.name;
-    showToast(`Schema "${d.name}" saved`);
+    // a field can be written by one schema only: name the ones shared with another schema
+    const sf = d.shared_fields || [];
+    if (sf.length) {
+      const warn = `⚠ also in another schema: ${sf.map(x => `${x.field} (${x.schema})`).join(', ')}. ` +
+        'A box or record can hold a field from one schema only; a run that meets it there stops.';
+      const st = document.getElementById('llm-schema-status');
+      if (st) { st.textContent = warn; st.style.color = '#eab308'; }
+      showToast(`Schema "${d.name}" saved · ${warn}`, 10000);
+    } else showToast(`Schema "${d.name}" saved`);
   } catch (e) { showToast('Save error: ' + e.message); }
 }
 
@@ -205,7 +243,28 @@ function renderStructured(shape) {
   fg.style.display = 'flex';
   const rec = (st.data !== undefined && st.data !== null) ? st.data : st.llm;
   document.getElementById('struct-editor').value = JSON.stringify(rec ?? {}, null, 2);
+  // each part is checked against its own schema: load the project's once
+  if (!_projSchemas.length && !_structSchemasTried && _structSchemaNames(st).length) {
+    _structSchemasTried = true;
+    reloadSchemas().then(_validateStructEditor);
+  }
   _validateStructEditor();
+}
+let _structSchemasTried = false;
+
+// The schemas an object is checked against: one per schema that wrote into
+// it (the saved one, or the schema editor's text when that schema is open
+// there); an object nobody ran yet is checked against the open schema.
+function _structChecks(st) {
+  const open = _jsonModeOn() ? _activeSchemaObj() : null;
+  const openName = (document.getElementById('llm-schema-name')?.value || '').trim();
+  const out = [];
+  for (const n of _structSchemaNames(st)) {
+    const sc = (open && openName === n) ? open : _projSchemas.find(x => x.name === n)?.schema;
+    if (sc) out.push({name: n, schema: sc});
+  }
+  if (!out.length && open) out.push({name: null, schema: open});
+  return out;
 }
 
 function _validateStructEditor() {
@@ -217,11 +276,15 @@ function _validateStructEditor() {
   try { obj = JSON.parse(txt); }
   catch (e) { st.innerHTML = `<span style="color:#fca5a5;">✕ ${_escHtml(e.message)}</span>`; ed.style.borderColor = '#e94560'; return; }
   ed.style.borderColor = '#22c55e';
-  // schema conformance (against the active schema, if any)
-  const schema = _jsonModeOn() ? _activeSchemaObj() : null;
-  const issues = schema ? _schemaIssues(obj, schema) : [];
+  // schema conformance: every schema that wrote into the object checks its own part
+  const stored = (selIdx >= 0 && pageData?.shapes?.[selIdx]?.structured) || null;
+  const checks = _structChecks(stored);
+  const issues = checks.flatMap(c => _schemaIssues(obj, c.schema).map(m => (checks.length > 1 ? `${c.name}: ` : '') + m));
+  const names = checks.filter(c => c.name).map(c => c.name).join(' + ');
   if (issues.length) st.innerHTML = `<span style="color:#eab308;">✓ valid JSON · ⚠ ${issues.length} schema issue(s): ${_escHtml(issues.slice(0, 4).join('; '))}${issues.length > 4 ? '…' : ''}</span>`;
-  else               st.innerHTML = `<span style="color:#86efac;">✓ valid JSON${schema ? ' · matches schema' : ''}</span>`;
+  else               st.innerHTML = `<span style="color:#86efac;">✓ valid JSON${checks.length ? ' · matches ' + _escHtml(names || 'schema') : ''}</span>`;
+  const who = _structWho(stored);
+  if (who) st.innerHTML += `<div style="color:#8a94a6;margin-top:2px;" title="Which schema wrote into this JSON, with which model and when; fields edited by hand are kept when their schema is run again">${_escHtml(who)}</div>`;
   if (_structTreeOn) document.getElementById('struct-tree').innerHTML = _jsonHighlight(obj);
 }
 
@@ -332,14 +395,21 @@ async function runLlmJson() {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({prompt, json_schema: schema, schema_name}),
     });
-    if (!r.ok) { showToast(`LLM error ${r.status}: ${(await r.text()).slice(0, 160)}`); return; }
+    if (!r.ok) {
+      const m = await r.json().catch(() => ({}));
+      // 409 = the box already holds one of the schema's fields from another schema
+      showToast(r.status === 409 ? '✕ ' + (m.detail || 'A field of this schema is already there')
+                                 : `LLM error ${r.status}: ${String(m.detail || '').slice(0, 160)}`, r.status === 409 ? 12000 : 5000);
+      return;
+    }
     const data = await r.json();
     if (!pageData.shapes[myIdx]) { showToast('Done (shape gone)'); return; }
     const sh = pageData.shapes[myIdx];
     const prev = sh.structured || {};
-    sh.structured = {
+    // the server folded the answer into the box's one JSON and returns it
+    sh.structured = data.stored || {
       schema_name: data.schema_name, llm: data.structured,
-      data: prev.edited ? prev.data : data.structured,   // keep human edits across re-runs
+      data: prev.edited ? prev.data : data.structured,
       edited: !!prev.edited, model: data.model, ts: data.timestamp,
     };
     if (myIdx === selIdx) renderStructured(sh);

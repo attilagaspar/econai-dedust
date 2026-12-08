@@ -1149,9 +1149,11 @@ function _recStructChip(r) {
     ? Object.entries(st.data).filter(([, v]) => v !== null && v !== '' && typeof v !== 'object').slice(0, 3)
         .map(([k, v]) => `${k}: ${String(v)}`).join(' · ')
     : '';
+  const names = (st.schemas && st.schemas.length) ? st.schemas.join(' + ') : (st.schema_name || '');
+  const who = typeof _structWho === 'function' ? _structWho(st) : names;
   return `<span class="rs-clk" onclick="_recShowStructured(${r.id})" style="color:#86efac;cursor:pointer;white-space:nowrap;" ` +
-    `title="${_escHtml((st.record ? 'whole record · ' : 'head fragment only · ') + (st.schema_name || '') + ' · ' + (st.model || '') + ' · ' + (st.ts || '') + (st.edited ? ' · edited by hand' : ''))}">` +
-    `🧩 ${_escHtml(st.schema_name || 'structured')}${st.edited ? ' ✎' : ''}</span>` +
+    `title="${_escHtml((st.record ? 'whole record · ' : 'head fragment only · ') + (who || names))}">` +
+    `🧩 ${_escHtml(names || 'structured')}${st.edited ? ' ✎' : ''}</span>` +
     (vals ? `<span style="color:#8a94a6;max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_escHtml(vals)}</span>` : '');
 }
 
@@ -1165,7 +1167,13 @@ function _recShowStructured(gid) {
   d.onclick = (e) => { if (e.target === d) d.remove(); };
   const pre = document.createElement('pre');
   pre.style.cssText = 'max-width:80vw;max-height:80vh;overflow:auto;background:#0a1128;border:1px solid #2a4a8e;border-radius:8px;padding:14px 18px;color:#cde;font-size:12px;margin:0;';
-  pre.textContent = `record ${gid} · ${st.schema_name || ''} · ${st.model || ''} · ${st.ts || ''}${st.edited ? ' · edited by hand' : ''}\n` +
+  // one JSON; under the title, a line per schema that wrote into it
+  const parts = st.parts || {};
+  const lines = Object.keys(parts).map(n =>
+    `  ${n}: ${(parts[n].fields || []).join(', ')}  (${[parts[n].model, parts[n].ts].filter(Boolean).join(', ')})`);
+  const ef = st.edited_fields || [];
+  pre.textContent = `record ${gid}\n` + lines.join('\n') + (lines.length ? '\n' : '') +
+    (ef.length ? `  edited by hand: ${ef.join(', ')}\n` : '') +
     (st.record ? '' : '(head fragment only — not a record-level extraction)\n') + '\n' + JSON.stringify(st.data, null, 2);
   d.appendChild(pre);
   document.body.appendChild(d);
@@ -1254,9 +1262,20 @@ async function runExtractRecords(sorted, {dryRun = false} = {}) {
   try {
     if (prog) prog.textContent = 'Planning…';
     const plan = await post({...base, dry_run: true});
+    const nHas = plan.n_has_schema ?? plan.n_skipped;
     const planTxt = `${plan.n_planned} record(s) to extract with "${schema}" (${base.model})` +
-      (plan.n_skipped ? `, ${plan.n_skipped} already have it` : '') +
-      ` · ${plan.items.reduce((a, i) => a + i.n_images, 0)} image(s), ${plan.items.filter(i => i.has_text).length} with attached text`;
+      (nHas ? `, ${nHas} already have it` + (base.overwrite ? '' : ' (left out; tick "replace existing" to run them again)') : '') +
+      ` · ${plan.items.reduce((a, i) => a + i.n_images, 0)} image(s), ${plan.items.filter(i => i.has_text).length} with attached text` +
+      ((plan.fields || []).length ? ` · writes the fields: ${plan.fields.join(', ')}` : '');
+    // Two schemas cannot write the same field: the run does not start.
+    if (plan.blocked) {
+      const t = '✕ The run cannot start. ' + (plan.clash_text || 'A field of this schema is already there from another schema.');
+      if (prog) prog.innerHTML = `<span style="color:#f87171;">${_escHtml(t)}</span>` +
+        '<div style="max-height:200px;overflow:auto;margin-top:4px;color:#8a94a6;">' +
+        (plan.clashes || []).map(c => `record ${c.id} · ${_escHtml(c.name || '')} · ` +
+          _escHtml(c.clashes.map(x => `${x.field} (${x.owner ? 'from ' + x.owner : 'added by hand'})`).join(', '))).join('<br>') + '</div>';
+      showToast(t, 14000); return plan;
+    }
     if (dryRun) {
       if (prog) prog.innerHTML = _escHtml(planTxt) + '<div style="max-height:200px;overflow:auto;margin-top:4px;color:#8a94a6;">' +
         plan.items.map(i => `record ${i.id} · ${_escHtml(i.name || '')} · ${i.n_fragments} fragment(s), ${i.n_images} image(s)${i.has_text ? ', text' : ''}`).join('<br>') + '</div>';
@@ -1268,19 +1287,25 @@ async function runExtractRecords(sorted, {dryRun = false} = {}) {
       if (!(await _batchConfirmInline(planTxt + '\n\nSubmit as a batch job (half price)? The answers are applied later from 🌙 LLM — overnight batch → jobs.', '🌙 Submit job'))) return null;
       return await _recxSubmitBatch(base, prog);
     }
-    if (!(await _batchConfirmInline(planTxt + '\n\nOne LLM call per record; the object lands on each record\'s head fragment. Human-edited objects are kept.', '▶ Extract'))) return null;
+    if (!(await _batchConfirmInline(planTxt + '\n\nOne LLM call per record. The answer is added to the record\'s JSON: fields of other schemas and fields edited by hand stay.' +
+      (base.overwrite ? ' "Replace existing" is on: what this schema wrote before is replaced.' : ''), '▶ Extract'))) return null;
     const ids = plan.items.map(i => i.id);
     const CH = 3;
-    let done = 0, failed = 0, tin = 0, tout = 0;
+    let done = 0, failed = 0, tin = 0, tout = 0, stopped = null;
     const fails = [];
     for (let k = 0; k < ids.length; k += CH) {
       const chunk = ids.slice(k, k + CH);
       if (prog) prog.textContent = `Extracting… ${done + failed}/${ids.length}` + (failed ? ` (${failed} failed)` : '');
-      const d = await post({...base, record_ids: chunk, dry_run: false});
+      let d;
+      // a refusal mid-run (a field of the schema turned up from another schema) stops the run
+      try { d = await post({...base, record_ids: chunk, dry_run: false}); }
+      catch (e) { stopped = e?.message || String(e); break; }
       done += d.n_done; failed += d.n_failed; tin += d.tokens_in; tout += d.tokens_out;
       (d.failures || []).forEach(f => fails.push(`record ${f.id}: ${f.error}`));
     }
-    const msg = `✓ ${done} record(s) extracted with "${schema}"` + (failed ? `, ${failed} failed` : '') + ` · tokens ${tin}→${tout}`;
+    if (stopped) fails.unshift(`stopped after ${done + failed} of ${ids.length}: ${stopped}`);
+    const msg = `${stopped ? '■' : '✓'} ${done} record(s) extracted with "${schema}"` + (failed ? `, ${failed} failed` : '') +
+      (stopped ? ` · stopped after ${done + failed} of ${ids.length}` : '') + ` · tokens ${tin}→${tout}`;
     if (prog) prog.innerHTML = _escHtml(msg) + (fails.length ? '<div style="color:#f87171;margin-top:4px;">' + fails.map(_escHtml).join('<br>') + '</div>' : '');
     showToast(msg, 9000);
     if (pageData) { await reloadPageData(); drawOverlay(); updatePanel(); }

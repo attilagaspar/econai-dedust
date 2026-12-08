@@ -496,16 +496,35 @@ only ever written by a person.
   project's schemas); `POST /api/schemas/copy` brings one over under the
   same or a new name, never overwriting.
 - Result in `shape.structured`; live-validated editor (JSON validity +
-  schema conformance + tree view); `edited:true` protects human data from
-  re-runs.
+  schema conformance + tree view).
+- **One JSON per box / record, extended schema by schema** (built
+  2026-12-08; `app/structured.py`): a run with another schema adds its
+  fields to the object that is there and touches nothing else, so one
+  round can extract identity, a later round officers, a later one the
+  figures. Inside the object a note per schema says which fields it
+  wrote, with which model and when (`parts`); the editor shows that line
+  and checks every part against its own schema. **Hand edits are marked
+  per field**: a later run of the field's schema leaves it alone.
+  **Replace**: the same schema again is left out by default (a second run
+  only fills the gaps); with "replace existing" ticked it replaces what
+  it wrote before, hand-edited fields excepted. **Two schemas cannot
+  write the same field**: when a box or record already holds one of the
+  schema's fields from elsewhere, the run does not start (the dry run and
+  the run name the field, the schema that owns it and the records; 409
+  before the first model call), a field that turns up mid-run stops it,
+  and ⬇ Apply of an overnight job applies nothing. `on_clash: "skip"`
+  (API; for jobs over many projects) leaves such records out and names
+  them instead. Saving a schema says which of its fields another schema
+  of the project also names.
 - **Record-level extraction** (plan 13 §1b, built 2026-11-10;
   `app/record_extract.py`, batch op **🧩 Records: extract with a schema**,
   `POST /api/project/{name}/extract-records`): one schema-constrained call
   per **record** (`group_id`) — every fragment's crop image plus the text
   the pages hold for it (own layers + shapes inside the fragment), in
   reading order, continuations marked — stored on the head fragment as
-  `structured` with a `record` key; human-edited data survives re-runs;
-  records already carrying the schema are skipped unless overwrite; image
+  `structured` with a `record` key, folded into the record's one JSON
+  (above); records already carrying the schema are left out unless
+  "replace existing"; image
   cap per call (later fragments text-only); dry run plans without calling;
   chunked client-side with progress; or **🌙 as a batch job**: the same
   requests go to the provider's batch service (half price, OpenAI / Azure

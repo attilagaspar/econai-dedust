@@ -1686,7 +1686,9 @@ async function _collectLlmTargets(sorted, s, progText, stats = null) {
       }
       if (condFilter !== null && !condFilter.has(si)) { tally('condition filter'); continue; }
       if (colFilter  !== null && !colFilter.has(si))  { tally('column filter'); continue; }
-      if (!s.overwrite && (s.jsonOn ? sh.structured : sh.openai_output?.response)) {
+      // JSON: "has a result" = this schema already wrote into the box's JSON
+      // (another schema's fields do not count: this one is added to them)
+      if (!s.overwrite && (s.jsonOn ? _structHasSchema(sh.structured, s.schemaName) : sh.openai_output?.response)) {
         tally('already has a result (Overwrite off)'); continue;
       }
       const ocrTxt = sh.tesseract_output?.ocr_text || sh.easyocr_output?.ocr_text
@@ -1722,6 +1724,11 @@ async function _runBatchLlmParallel(sorted, progText, progBar) {
       } catch (e) {
         errors++;
         batchLog(`  ✕ [${t.stem}#${t.si}] ${e.message}`);
+        if (e.clash && !_batchStop) {      // a field of the schema is already there from another schema
+          _batchStop = true;
+          batchLog('■ stopped: two schemas cannot write the same field');
+          showToast('■ Run stopped. ' + e.message, 12000);
+        }
       }
       done++;
       progText.textContent = `LLM ${done}/${tasks.length} cell(s)`
@@ -1742,7 +1749,12 @@ async function _batchLlmShape(stem, idx, model, mode, prompt, cellHeight, useSha
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt, json_schema: schema, schema_name: schemaName }),
     });
-    if (!r.ok) throw new Error(r.status);
+    if (!r.ok) {
+      const m = await r.json().catch(() => ({}));
+      const err = new Error(m.detail || r.status);
+      err.clash = r.status === 409;
+      throw err;
+    }
     if (_batchVerbose) {
       const data = await r.json().catch(() => ({}));
       batchLog(`  ↳ ${JSON.stringify(data.structured || {}).slice(0, 200)}`);
@@ -1877,9 +1889,10 @@ async function _ovApply(jobId, btn) {
     if (!r.ok) throw new Error(d.detail || r.status);
     showToast(`⬇ ${jobId}: ${d.applied_cells} ${d.unit === 'records' ? 'record(s)' : 'cell(s)'} written`
       + (d.failed_requests ? `, ${d.failed_requests} request(s) failed` : '')
-      + (d.bad_json ? `, ${d.bad_json} invalid JSON` : ''), 7000);
+      + (d.bad_json ? `, ${d.bad_json} invalid JSON` : '')
+      + (d.n_clash ? ` · ${d.clash_text || d.n_clash + ' left out: a field was already there'}` : ''), d.n_clash ? 14000 : 7000);
     if (pageData) { await reloadPageData(); updatePanel(); drawOverlay(); }
-  } catch (e) { showToast('Apply failed: ' + (e.message || e), 7000); }
+  } catch (e) { showToast('Apply failed: ' + (e.message || e), 14000); }
   _refreshOvernightJobs();
 }
 

@@ -7,7 +7,8 @@ for it, in order — and stores the parsed object on the record's head
 fragment under `shape["structured"]`, the same field the per-annotation
 extraction uses (05 §2), so the editor, the Excel "Structured" sheet and the
 JSON export all see record objects without change. The `record` key inside
-marks it as covering the whole record.
+marks it as covering the whole record. A record keeps ONE object: a run with
+another schema is folded into it (app/structured.py).
 
 Generic: any project with a record label and a schema file; nothing here
 knows what a firm is.
@@ -157,29 +158,26 @@ def build_messages(prompt: str, inputs: list) -> list:
     return [{"role": "user", "content": content}]
 
 
+def record_note(record: dict, gid) -> dict:
+    """The `record` key of a record-level object: which fragments it covers."""
+    return {"group_id": gid,
+            "fragments": [{"stem": f["stem"], "idx": f["idx"]}
+                          for f in (record.get("fragments") or [])],
+            "n_fragments": len(record.get("fragments") or [])}
+
+
 def structured_payload(parsed: dict, schema_name: str, model: str, ts: str,
-                       record: dict, gid, prev: dict | None) -> dict:
-    """The `structured` dict stored on the head fragment. A human-edited
-    `data` survives a re-run (the fresh LLM output goes to `llm`)."""
-    prev = prev or {}
-    return {
-        "schema_name": schema_name,
-        "llm": parsed,
-        "data": prev.get("data") if prev.get("edited") else parsed,
-        "edited": bool(prev.get("edited")),
-        "model": model, "ts": ts,
-        "record": {"group_id": gid,
-                   "fragments": [{"stem": f["stem"], "idx": f["idx"]}
-                                 for f in (record.get("fragments") or [])],
-                   "n_fragments": len(record.get("fragments") or [])},
-    }
+                       record: dict, gid, prev: dict | None, extra: dict | None = None) -> dict:
+    """The `structured` dict stored on the head fragment: `parsed` folded
+    into what the record already holds (app/structured.py — the fields of
+    other schemas stay, fields edited by hand stay; raises FieldClash when
+    the answer names a field that is there from elsewhere)."""
+    from app import structured as _st
+    return _st.fold(prev, parsed, schema_name, model, ts,
+                    {"record": record_note(record, gid), **(extra or {})})
 
 
 def summary(structured: dict | None) -> dict | None:
-    """What the record browser shows: schema, when, by what, edited, the data."""
-    if not isinstance(structured, dict):
-        return None
-    return {"schema_name": structured.get("schema_name"), "ts": structured.get("ts"),
-            "model": structured.get("model"), "edited": bool(structured.get("edited")),
-            "record": bool(structured.get("record")),
-            "data": structured.get("data") if structured.get("data") is not None else structured.get("llm")}
+    """What the record browser shows: schemas, when, by what, edited, the data."""
+    from app import structured as _st
+    return _st.summary(structured)

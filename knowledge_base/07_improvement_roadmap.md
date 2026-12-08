@@ -214,6 +214,15 @@ none built):*
    record that just received a box visible until the list is reloaded,
    whatever the filter says (or put an Undo in the toast).
 9. **A second schema extends the record's JSON instead of replacing it.**
+   **BUILT 2026-12-08** (`app/structured.py`; 00 §8, 03, 05). Two changes
+   to the design below, the user's, 2026-12-08: (1) the same schema again
+   replaces what it wrote only when "replace existing" is ticked; without
+   the tick such records are left out, so a second run fills the gaps
+   without asking again; (2) in a job over a whole authority (item 10) a
+   record that already holds the field is not a reason to stop: it is
+   named and left out, and the job moves on (`on_clash: "skip"`, in the
+   API since this build; the per-project run keeps "stop"). Not built: a
+   control that removes one schema's part from a record.
    The head fragment
    holds one `structured` object. Extracting with a second schema replaces
    the first (same schema + overwrite off is skipped; a different schema is
@@ -239,7 +248,12 @@ none built):*
    project. Re-running the SAME schema is not a clash: it replaces its own
    fields, hand-edited ones excepted.
 10. **Record jobs over an authority: every linked project in one run**
-   (the user's idea, 2026-12-07; not built; needs item 9 first). Record
+   (the user's idea, 2026-12-07; not built; item 9 is built since
+   2026-12-08). The user's rule for it (2026-12-08): the job is run again
+   and again as gaps are filled, so a record that already has the schema
+   (or already holds one of its fields) is noted and left out, never a
+   reason to stop the whole job; "replace existing" is the only way to ask
+   such a record again. Record
    extraction with a schema exists per project (🧩 Records: extract with a
    schema, live or 🌙 overnight). When the question is about the entities
    rather than about one source ("the officers of every firm in every
