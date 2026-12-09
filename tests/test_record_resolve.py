@@ -733,3 +733,22 @@ def test_express_mode_is_wired_into_the_record_browser():
     assert "confirm(" not in js                                    # no blocking popups
     assert 'onclick="openRecordExpress()"' in (static / "js" / "records.js").read_text(encoding="utf-8")
     assert '<script src="js/records_express.js"></script>' in (static / "index.html").read_text(encoding="utf-8")
+
+
+def test_the_suggested_entity_is_always_listed_first(client, project):
+    # record 2 has no candidate of its own; a model suggested F000003 for it
+    jf = PROJECTS_ROOT / project / "annotations" / "p1.json"
+    data = json.loads(jf.read_text(encoding="utf-8"))
+    data["shapes"][1]["authority_suggestion"] = {"verdict": "successor", "entity_id": "F000003", "confidence": 0.8}
+    data["shapes"][0]["authority_suggestion"] = {"verdict": "same", "entity_id": "F000002", "confidence": 0.6}
+    jf.write_text(json.dumps(data), encoding="utf-8")
+    d = client.get(f"/api/project/{project}/records/candidates-many?gids=1,2,3&k=5").json()["items"]
+    c2 = d["2"]["candidates"]
+    assert c2[0]["id"] == "F000003" and c2[0]["suggested"] is True
+    assert c2[0]["name"] == "Pesti Hengermalom Részvénytársaság"
+    assert len([c for c in c2 if c["id"] == "F000003"]) == 1
+    # a suggested entity that is among the candidates anyway moves to the top, with its own score
+    c1 = d["1"]["candidates"]
+    assert c1[0]["id"] == "F000002" and c1[0]["suggested"] is True and c1[0]["score"] is not None
+    assert "F000001" in [c["id"] for c in c1] and len({c["id"] for c in c1}) == len(c1)
+    assert not any(c.get("suggested") for c in d["3"]["candidates"])

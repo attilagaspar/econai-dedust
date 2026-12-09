@@ -533,7 +533,9 @@ only ever written by a person.
   N…" in the header; a click that could not be stored is named in red and
   the record stays open), the candidates of the next records are fetched
   ahead in one call per few records (`GET …/records/candidates-many?gids=`,
-  the pages are read once per call), and the record browser reloads once,
+  the pages are read once per call; the five are the top of a ranking
+  over 30, and the entity a model suggested for the record is always
+  listed, first, marked 🤖), and the record browser reloads once,
   on Exit (which waits for the writes still under way). A second click
   within 350 ms is ignored (a double click would land on the next
   record). **Undo is real**: `POST …/records/undo-decision`

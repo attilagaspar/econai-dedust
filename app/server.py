@@ -11111,6 +11111,25 @@ def _rr_own_gid(rec: dict):
     return rec.get("gid")
 
 
+def _attach_candidate_crops(cands: list) -> None:
+    """Where each candidate's nearest listing can be seen: the head box of
+    the record it came from (`crop` = folder, stem, idx), in place."""
+    for c in cands:
+        prov = (c.get("last_slice") or {}).get("provenance") or {}
+        if not prov.get("project"):
+            continue
+        crop = {"folder": str(PROJECTS_ROOT / prov["project"] / "annotations"),
+                "stem": prov.get("stem"), "idx": prov.get("idx"), "group_id": prov.get("group_id")}
+        try:
+            heads, _l, _a = _project_heads(prov["project"])
+            h = next((x for x in heads.values() if (x.get("mark") or {}).get("id") == c.get("id")), None)
+            if h:
+                crop.update({"stem": h["stem"], "idx": h["idx"]})
+        except Exception:
+            pass
+        c["crop"] = crop
+
+
 def _record_candidates(name: str, rec: dict, by_stem: dict, fname: str, k: int,
                        q: str | None = None, crops: bool = True) -> dict:
     """Candidates for one collected record: queries from its identity object
@@ -11194,22 +11213,8 @@ def _record_candidates(name: str, rec: dict, by_stem: dict, fname: str, k: int,
                                  own_gid=_rr_own_gid(rec),
                                  members=index.get("members"), cited=cited, keyed=keyed, pointed=pointed,
                                  as_of=cfg.get("source_year"))
-    for c in cands:
-        if not crops:          # the batch needs no crop locations (each lookup walks a project's records)
-            break
-        prov = (c.get("last_slice") or {}).get("provenance") or {}
-        if not prov.get("project"):
-            continue
-        crop = {"folder": str(PROJECTS_ROOT / prov["project"] / "annotations"),
-                "stem": prov.get("stem"), "idx": prov.get("idx"), "group_id": prov.get("group_id")}
-        try:
-            heads, _l, _a = _project_heads(prov["project"])
-            h = next((x for x in heads.values() if (x.get("mark") or {}).get("id") == c.get("id")), None)
-            if h:
-                crop.update({"stem": h["stem"], "idx": h["idx"]})
-        except Exception:
-            pass
-        c["crop"] = crop
+    if crops:                  # the batch needs no crop locations (each lookup walks a project's records)
+        _attach_candidate_crops(cands)
     cur = _rr.summary(head_shape.get("authority"))
     if cur:   # the mark may name an id since merged into a survivor
         cur["canonical_id"] = (index.get("canonical") or {}).get(cur["id"], cur["id"])
@@ -11354,6 +11359,8 @@ def api_record_candidates(name: str, gid: int = Query(...), k: int = Query(8, ge
     return out
 
 
+_CAND_POOL_K = 30      # candidates ranked before the list is cut to the few shown
+
 @app.get("/api/project/{name}/records/candidates-many")
 def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query(5, ge=1, le=30)):
     """The candidates of several records in one call: the project's pages
@@ -11370,6 +11377,7 @@ def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query
         raise HTTPException(status_code=400, detail="gids: 1 to 20 record ids")
     cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
     coll, by_stem = _collect_for(name, label, mode)
+    index = _load_authority(fname)
     items = {}
     for gid in ids:
         rec = coll["records"].get(gid)
@@ -11377,9 +11385,34 @@ def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query
             items[str(gid)] = {"gid": gid, "error": f"Record {gid} not found"}
             continue
         rec["gid"] = gid
-        out = _record_candidates(name, rec, by_stem, fname, k)
-        verdict, reason = _rr.decide(out["candidates"], _rr.GOOD_NAME, 5.0)
-        out.update({"gid": gid, "name": rec.get("name"), "auto": {"verdict": verdict, "reason": reason}})
+        # ranked over a wide pool, then cut: a short list is drawn from the
+        # few names a rough search finds first, and can leave out an entity
+        # that ranks near the top once its facts are counted
+        out = _record_candidates(name, rec, by_stem, fname, max(k, _CAND_POOL_K), crops=False)
+        wide = out["candidates"]
+        verdict, reason = _rr.decide(wide, _rr.GOOD_NAME, 5.0)
+        cands = wide[:k]
+        # the entity a model suggested for this record is always listed, first
+        head = rec["fragments"][0]
+        shapes = (by_stem.get(head["stem"]) or {}).get("shapes") or []
+        hs = shapes[head["idx"]] if 0 <= head["idx"] < len(shapes) else {}
+        sid = (hs.get("authority_suggestion") or {}).get("entity_id") if not (hs.get("authority") or {}).get("id") else None
+        if sid:
+            sid = (index.get("canonical") or {}).get(sid, sid)
+            sc = next((c for c in wide if c.get("id") == sid), None)
+            if sc is None:         # not even in the wide pool: look it up by its id
+                sc = next((c for c in _record_candidates(name, rec, by_stem, fname, 3, q=sid, crops=False)["candidates"]
+                           if c.get("id") == sid), None)
+                if sc is not None:
+                    sc.update({"score": None, "boost": None, "via": "suggestion"})
+            if sc is not None:
+                sc["suggested"] = True
+                if not sc.get("name"):   # a lookup by id carries no display name
+                    sc["name"] = ((index.get("raw_by_id") or {}).get(sid) or {}).get("name")
+                cands = [sc] + [c for c in cands if c.get("id") != sid]
+        _attach_candidate_crops(cands)
+        out.update({"candidates": cands, "gid": gid, "name": rec.get("name"),
+                    "auto": {"verdict": verdict, "reason": reason}})
         items[str(gid)] = out
     return {"authority_file": fname, "source_year": sy, "accept_floor": _rr.GOOD_NAME, "items": items}
 

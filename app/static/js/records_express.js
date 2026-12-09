@@ -146,7 +146,7 @@ function _rxpPreload(i) {
   const f = r.fragments[0];
   new Image().src = _rxpCropSrc(folder, f.stem, f.idx);
   const p = x.cand[r.id];
-  if (p) p.then(c => (c.candidates || []).slice(0, _RXP_K).forEach(k => {
+  if (p) p.then(c => (c.candidates || []).slice(0, _RXP_K + 1).forEach(k => {
     if (k.crop && k.crop.stem && k.crop.idx != null) new Image().src = _rxpCropSrc(k.crop.folder, k.crop.stem, k.crop.idx);
   }));
 }
@@ -231,11 +231,11 @@ function _rxpDrawCands(r, c) {
     .map(k => `<span style="color:#667;">${k}</span> ${_escHtml(String(id[k]))}`).join(' · ');
   const ib = document.getElementById('rxp-ident');
   if (ib && identTxt) ib.innerHTML = identTxt;
-  const cands = (c.candidates || []).slice(0, _RXP_K);
+  const cands = (c.candidates || []).slice(0, _RXP_K + 1);     // the top five, plus a suggested entity outside them
   const sug = r.suggestion || {};
   _rxp.extra[r.id] = cands;
   let html = `<div class="rxp-bar" style="color:#8a94a6;">` +
-    (cands.length ? `top ${cands.length} candidate${cands.length === 1 ? '' : 's'} · move the mouse over one to decide`
+    (cands.length ? `${cands.length} candidate${cands.length === 1 ? '' : 's'}${cands.some(k => k.suggested) ? ', the model’s pick first' : ''} · move the mouse over one to decide`
                   : 'no candidate in the authority: “new” or “pass”') +
     (c.auto && cands.length ? ` · <span title="${_escHtml(c.auto.reason || '')}">the batch would say <b style="color:${c.auto.verdict === 'same' ? '#86efac' : '#fbbf24'};">${_escHtml(c.auto.verdict)}</b></span>` : '') +
     `</div>`;
@@ -245,14 +245,15 @@ function _rxpDrawCands(r, c) {
     const hasCrop = k.crop && k.crop.stem && k.crop.idx != null;
     const flagsTxt = (k.seat_agree === false ? ' <span style="color:#f87171;" title="the record\'s seat differs">seat≠</span>' : '') +
                      (k.year_agree === false ? ' <span style="color:#f87171;" title="the record\'s founding year differs">year≠</span>' : '');
-    html += `<div class="rxp-cand">` +
+    const isSug = k.suggested || (sug.entity_id && sug.entity_id === k.id);
+    html += `<div class="rxp-cand"${isSug ? ' style="border-color:#a78bfa;"' : ''}>` +
       `<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:5px;">` +
-        `<b style="color:#e0e6f5;" title="raw similarity ${k.score}${k.boost ? ' + boost ' + k.boost + ' (' + (k.boost_why || []).join(', ') + ')' : ''}">` +
-          `${k.score}${k.boost ? `<span style="color:#86efac;">+${k.boost}</span>` : ''}</b>` +
-        `<span style="font-size:13px;">${_recEntityLink(k.id, k.name)}</span>` +
+        (k.score != null ? `<b style="color:#e0e6f5;" title="raw similarity ${k.score}${k.boost ? ' + boost ' + k.boost + ' (' + (k.boost_why || []).join(', ') + ')' : ''}">` +
+          `${k.score}${k.boost ? `<span style="color:#86efac;">+${k.boost}</span>` : ''}</b>` : '') +
+        `<span style="font-size:13px;">${_recEntityLink(k.id, k.name || k.raw)}</span>` +
         `<span style="color:#8a94a6;white-space:nowrap;">${ls.as_of ?? ''} ${_escHtml(ls.source || '')}${k.n_slices > 1 ? ` (${k.n_slices} listings)` : ''}</span>` +
         `<span style="color:#8a94a6;">${_escHtml(facts)}${flagsTxt}</span>` +
-        (sug.entity_id && sug.entity_id === k.id ? `<span style="color:#c4b5fd;white-space:nowrap;">🤖 suggested: ${_escHtml(sug.verdict || '')}</span>` : '') +
+        (isSug ? `<span style="color:#c4b5fd;white-space:nowrap;">🤖 suggested: ${_escHtml(sug.verdict || '')}</span>` : '') +
       `</div>` +
       `<div class="rxp-crop">` +
         (hasCrop
