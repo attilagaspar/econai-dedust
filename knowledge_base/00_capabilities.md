@@ -516,6 +516,59 @@ only ever written by a person.
   (API; for jobs over many projects) leaves such records out and names
   them instead. Saving a schema says which of its fields another schema
   of the project also names.
+- **Express mode for open records** (built 2026-12-09;
+  `app/static/js/records_express.js`, red **⚡ Express mode** button in
+  the record browser). A full-screen window that walks the open records
+  the browser lists (its text filter applies), one at a time. Left: the
+  record's first crop (the other fragments on a click), its identity
+  facts, the model's suggestion if any, and three buttons: **＋ new**
+  (mint), **pass ▶** (stays open; remembered in this browser per project
+  and head box, left out of later express sessions until "bring them
+  back"), **↶ undo last** (any number of steps back). Right, scrollable:
+  the first crop of the top five candidates at full width, with score,
+  entity link, nearest listing and facts; moving the mouse over one shows
+  **= same** and **→ successor** on its crop (successor is stored with
+  the plain `successor` edge type). A click shows the next record at
+  once: the writes go out one after the other in the background ("saving
+  N…" in the header; a click that could not be stored is named in red and
+  the record stays open), the candidates of the next records are fetched
+  ahead in one call per few records (`GET …/records/candidates-many?gids=`,
+  the pages are read once per call), and the record browser reloads once,
+  on Exit (which waits for the writes still under way). A second click
+  within 350 ms is ignored (a double click would land on the next
+  record). **Undo is real**: `POST …/records/undo-decision`
+  (`record_resolve.undo_one`) removes the mark and what the decision
+  wrote in the authority file: the slice and the added name (same), the
+  minted entity (new), the entity and its edge (successor); removed ids
+  are not reused; refused with nothing changed (409) when the minted
+  entity has since been linked or holds another record's listing, and
+  while a batch runs on the authority. (`clear` in the candidates panel
+  still only drops the mark.)
+- **Record job over an authority** (07 P9 item 10, built 2026-12-08;
+  `app/static/authority_job.html`, opened with **🧩 Record job ↗** next
+  to an authority in the Entities tab and from the entity browser): one
+  extraction with a schema over the records of **every project linked to
+  the authority**, in one run. Pick one schema (any a linked project
+  holds; identical copies are one choice), one model, live or 🌙
+  overnight; "linked records only" (default on) asks only records that
+  are linked to an entity. A dry run counts per project: records, to
+  send, already have it, field already there, waiting in an overnight
+  job, not linked. The run goes project after project with live progress
+  (counts, time left, what is being asked now, a line per record, ■
+  Stop); a project where the caller lacks *manage*, or that holds a
+  different schema under the same name, is named in the table and left
+  out. A project without the schema gets a copy when the run writes.
+  **Made to be run again**: a record that already has the schema, holds
+  one of its fields from another schema, or waits in an overnight job of
+  this schema is counted and left out, and the job goes on, so after
+  gaps are filled the same job only asks what is missing ("replace
+  existing" asks again). Overnight: one job per project under a common
+  tag; the page lists them as ONE job with its parts
+  (`GET /api/entities/extract-jobs`), ⟳ refreshes them, **⬇ Apply all
+  completed** writes every finished part. Answers stay where they always
+  are: in each record's JSON in its own project. Server side this is the
+  per-project extraction with `resolved_only`, `schema_from`,
+  `on_clash: "skip"` and `authority_job`.
 - **Record-level extraction** (plan 13 §1b, built 2026-11-10;
   `app/record_extract.py`, batch op **🧩 Records: extract with a schema**,
   `POST /api/project/{name}/extract-records`): one schema-constrained call

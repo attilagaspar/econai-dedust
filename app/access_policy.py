@@ -72,6 +72,7 @@ TABLE: dict = {
     "api_records_context":          (V, None, ""),
     "api_list_records":             (V, None, ""),
     "api_record_candidates":        (V, None, ""),
+    "api_record_candidates_many":   (V, None, ""),
     "api_resolve_records_status":   (V, None, ""),
     "api_audit_random":             (V, None, ""),
     "api_audit_get_stats":          (V, None, ""),
@@ -110,6 +111,7 @@ TABLE: dict = {
     "api_shape_structured":         (E, ED, ""),
     "api_review_accept":            (E, ED, ""),
     "api_resolve_record":           (E, ED, ""),
+    "api_undo_record_decision":     (E, ED, ""),
     "api_audit_update_stats":       (E, ED, ""),
     "api_dataset_confirm":          (E, ED, ""),
     # a model call on one cell or one page
@@ -236,6 +238,7 @@ TABLE: dict = {
     "api_authority_edges":          ("any", None, ""),
     "api_entity_groups":            ("any", None, ""),
     "api_entity_table":             ("any", None, ""),
+    "api_entity_extract_jobs":      ("any", None, ""),
     "api_schema_catalog":           ("any", None, ""),
     "api_datasets_catalog":         ("any", None, ""),
     "api_trash_list":               ("any", None, ""),

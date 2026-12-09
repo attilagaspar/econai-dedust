@@ -11354,6 +11354,36 @@ def api_record_candidates(name: str, gid: int = Query(...), k: int = Query(8, ge
     return out
 
 
+@app.get("/api/project/{name}/records/candidates-many")
+def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query(5, ge=1, le=30)):
+    """The candidates of several records in one call: the project's pages
+    are read once instead of once per record (a screen that walks the open
+    records asks for the next few ahead). `gids` = record ids, comma
+    separated, at most 20. Each item is what …/records/candidates returns
+    for that record, or {"error"} for an id that is not a record. Read-only."""
+    from app import record_resolve as _rr
+    try:
+        ids = [int(x) for x in gids.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(status_code=400, detail="gids: record ids separated by commas")
+    if not ids or len(ids) > 20:
+        raise HTTPException(status_code=400, detail="gids: 1 to 20 record ids")
+    cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
+    coll, by_stem = _collect_for(name, label, mode)
+    items = {}
+    for gid in ids:
+        rec = coll["records"].get(gid)
+        if not rec:
+            items[str(gid)] = {"gid": gid, "error": f"Record {gid} not found"}
+            continue
+        rec["gid"] = gid
+        out = _record_candidates(name, rec, by_stem, fname, k)
+        verdict, reason = _rr.decide(out["candidates"], _rr.GOOD_NAME, 5.0)
+        out.update({"gid": gid, "name": rec.get("name"), "auto": {"verdict": verdict, "reason": reason}})
+        items[str(gid)] = out
+    return {"authority_file": fname, "source_year": sy, "accept_floor": _rr.GOOD_NAME, "items": items}
+
+
 class ResolveRecordRequest(BaseModel):
     gid:       int
     outcome:   str                          # same | new | successor | clear
@@ -11478,6 +11508,61 @@ def api_resolve_record(name: str, body: ResolveRecordRequest):
         raise HTTPException(status_code=404, detail=f"Record {body.gid} not found")
     return _apply_resolution(name, rec, by_stem, ann, fname, sy, body.gid, body.outcome,
                              body.entity_id, body.edge_type, body.note, body.source, body.score)
+
+
+class UndoDecisionRequest(BaseModel):
+    gid: int
+
+
+@app.post("/api/project/{name}/records/undo-decision")
+def api_undo_record_decision(name: str, body: UndoDecisionRequest):
+    """Take back the decision on ONE record, with what it wrote
+    (`record_resolve.undo_one`): the mark leaves the head fragment; in the
+    authority file the slice goes (same), or the entity the decision made
+    and its succession edge (new, successor). Unlike `clear`, which only
+    drops the mark. Refused (409, nothing changed) when the entity the
+    decision made has since been linked to another one or holds a listing
+    of another record, and while a batch is running on the authority."""
+    from app import record_resolve as _rr
+    cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
+    with _RESOLVE_JOBS_LOCK:
+        j = _RESOLVE_JOBS.get(name)
+        if j and j["state"] == "running":
+            raise HTTPException(status_code=409, detail="A resolve job is running for this project; wait for it or stop it")
+    if fname in _AUTH_SESSIONS:
+        raise HTTPException(status_code=409, detail=f"A batch is running on {fname}; wait for it to finish")
+    coll, by_stem = _collect_for(name, label, mode)
+    rec = coll["records"].get(body.gid)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Record {body.gid} not found")
+    head = rec["fragments"][0]
+    shapes = (by_stem.get(head["stem"]) or {}).get("shapes") or []
+    a = (shapes[head["idx"]].get("authority") if 0 <= head["idx"] < len(shapes) else None) or {}
+    if not (a.get("id") and isinstance(a.get("record"), dict)):
+        raise HTTPException(status_code=409, detail=f"Record {body.gid} has no decision to take back")
+    if a.get("file") != fname:
+        raise HTTPException(status_code=409, detail=f"The decision on record {body.gid} points into {a.get('file')}, not {fname}")
+    mark = {"stem": head["stem"], "idx": head["idx"], "id": a["id"], "outcome": a.get("outcome"),
+            "group_id": a["record"].get("group_id"), "edge": a.get("edge")}
+
+    def _do(data):
+        res = _rr.undo_one(data, name, mark)
+        if res["refused"]:
+            raise HTTPException(status_code=409, detail=f"Not taken back: {res['refused']}. "
+                                                        "Nothing was changed; sort it out in the entity browser.")
+        return res
+    res = _auth_file_update(fname, _do)
+    _AUTH_CACHE.pop(fname, None); _AUTH_META_CACHE.pop(fname, None)
+    jf = ann / f"{head['stem']}.json"
+    with _SHAPE_MERGE_LOCK:
+        data = json.loads(jf.read_text(encoding="utf-8"))
+        sh = data["shapes"][head["idx"]]
+        cur = sh.get("authority")
+        if isinstance(cur, dict) and cur.get("id") == a["id"] and cur.get("file") == fname:
+            sh.pop("authority", None)
+            _write_json(jf, data)
+    return {"gid": body.gid, "outcome": a.get("outcome"), "entity": {"id": a.get("id"), "name": a.get("name")},
+            "counts": res["counts"], "edge": res["edge"]}
 
 
 class ResolveRecordsBatch(BaseModel):
@@ -11968,6 +12053,45 @@ def api_entity_table(authority: str = Query(...), q: Optional[str] = Query(None)
             "editor": "/static/index.html"}
 
 
+@app.get("/api/entities/extract-jobs")
+def api_entity_extract_jobs(authority: str = Query(...), refresh: bool = Query(False)):
+    """The overnight record jobs started over an authority (07 P9 item 10):
+    one entry per job, one part per project job that carries its tag
+    (`authority_job`), newest first. A part is an ordinary overnight job of
+    its project: it is applied, cancelled and removed there. `refresh`
+    re-checks the statuses with the provider. Projects the caller may not
+    view are left out and counted in `hidden_projects`."""
+    from app import entities as _ent
+    if not (AUTHORITIES_DIR / authority).is_file():
+        raise HTTPException(status_code=404, detail=f"Authority file not found: {authority}")
+    u = _identity.current()
+    groups, hidden = {}, 0
+    for lp in _ent.columns_for(_linked_projects(authority)):
+        if not (u.get("admin") or _identity.may(u, lp["name"], "view")):
+            hidden += 1
+            continue
+        ann = project_dir(lp["name"]) / "annotations"
+        try:
+            jobs = (api_llm_batch_jobs(str(ann), True)["jobs"] if refresh
+                    else [_llm_job_public(j) for j in _llm_jobs_load(str(ann))])
+        except Exception:
+            continue
+        for j in jobs:
+            tag = j.get("authority_job")
+            if not tag or j.get("kind") != "records" or j.get("authority") != authority:
+                continue
+            g = groups.setdefault(tag, {"id": tag, "schema_name": j.get("schema_name"), "model": j.get("model"),
+                                        "submitted": j.get("submitted"), "parts": []})
+            g["submitted"] = min(g["submitted"] or j.get("submitted") or "", j.get("submitted") or "") or g["submitted"]
+            g["parts"].append({"project": lp["name"], "source_year": lp.get("source_year"), "folder": str(ann),
+                               "may_manage": bool(u.get("admin") or _identity.may(u, lp["name"], "manage")),
+                               "job": j.get("id"),
+                               **{k: j.get(k) for k in ("status", "status_note", "counts", "n_cells", "applied_cells",
+                                                        "failed_requests", "submitted", "applied_ts", "on_clash")}})
+    out = sorted(groups.values(), key=lambda g: g.get("submitted") or "", reverse=True)
+    return {"authority": authority, "jobs": out, "hidden_projects": hidden}
+
+
 # ---------------------------------------------------------------------------
 # Routes — the model judge for open records (app/record_judge.py, 13 §2.3)
 # ---------------------------------------------------------------------------
@@ -12199,6 +12323,78 @@ class ExtractRecordsRequest(BaseModel):
     with_text:     bool = True                    # attach the pages' text per fragment
     cached:        bool = True                    # reuse identical past answers
     dry_run:       bool = False                   # plan only: no LLM call, no write
+    # ── a job over every project of an authority (07 P9 item 10) ──
+    resolved_only: bool = False                   # only records linked to an entity (a mark on the head)
+    schema_from:   Optional[str] = None           # the project the schema is taken from; a project
+                                                  # that lacks it gets a copy when the run writes
+    authority_job: Optional[str] = None           # tag on overnight jobs: the parts of one such job
+
+
+def _schema_for_extraction(name: str, body: "ExtractRecordsRequest"):
+    """(schema, state) for a record extraction in project `name`. state:
+    "own" = the project's schema file; with `schema_from` (another project
+    holds the schema of a job over many projects) "same" = this project has
+    the identical schema, "copy" = it has none and gets a copy when the run
+    writes. A different schema under the same name is refused (409): one
+    job, one schema — never two meanings of a field in one job."""
+    fn = _safe_schema_name(body.schema_name)
+    sp = project_dir(name) / "schemas" / f"{fn}.json"
+
+    def _load(p: Path, where: str):
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Schema {fn!r} of {where} is not valid JSON: {e}")
+
+    src = None
+    sf = (body.schema_from or "").strip()
+    if sf and sf != name:
+        if any(ch in sf for ch in "/\\") or sf.startswith(".") or sf == "_trash":
+            raise HTTPException(status_code=400, detail="schema_from must be a project name")
+        _require(sf, "view")
+        srcp = PROJECTS_ROOT / sf / "schemas" / f"{fn}.json"
+        if not srcp.exists():
+            raise HTTPException(status_code=404, detail=f"No schema {body.schema_name!r} in project {sf!r}")
+        src = _load(srcp, f"project {sf!r}")
+    if sp.exists():
+        local = _load(sp, f"project {name!r}")
+        if src is not None and local != src:
+            raise HTTPException(status_code=409, detail=(
+                f'This project has a different schema named "{fn}" than project "{sf}". '
+                f"Make the two the same (or give one another name) and run again."))
+        return local, ("same" if src is not None else "own")
+    if src is None:
+        raise HTTPException(status_code=404, detail=f"Schema not found: {body.schema_name} "
+                                                   f"(expected {sp})")
+    return src, "copy"
+
+
+def _keep_schema_copy(name: str, body: "ExtractRecordsRequest", schema: dict, state: str) -> None:
+    """A project that ran with another project's schema keeps a copy, so
+    the editor can check the fields there (never overwrites)."""
+    if state != "copy":
+        return
+    sdir = project_dir(name) / "schemas"
+    sdir.mkdir(parents=True, exist_ok=True)
+    dst = sdir / f"{_safe_schema_name(body.schema_name)}.json"
+    if not dst.exists():
+        dst.write_text(json.dumps(schema, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _records_waiting_in_jobs(ann: Path, schema_name) -> dict:
+    """{(stem, idx) of a record's head: job id} for records that sit in an
+    overnight job of this schema whose answers are not applied yet — asking
+    them again would pay twice."""
+    out = {}
+    for j in _llm_jobs_load(str(ann)):
+        if j.get("kind") != "records" or j.get("schema_name") != schema_name:
+            continue
+        if j.get("status") in ("applied", "failed", "cancelled", "expired"):
+            continue
+        for m in (j.get("meta") or {}).values():
+            if isinstance(m, dict) and m.get("stem") is not None:
+                out[(m["stem"], m.get("idx"))] = j["id"]
+    return out
 
 
 def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
@@ -12216,14 +12412,7 @@ def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
         raise HTTPException(status_code=404, detail=str(e))
     label, mode = _records_settings(cfg)
     ann = project_dir(name) / "annotations"
-    sp = ann.parent / "schemas" / f"{_safe_schema_name(body.schema_name)}.json"
-    if not sp.exists():
-        raise HTTPException(status_code=404, detail=f"Schema not found: {body.schema_name} "
-                                                   f"(expected {sp})")
-    try:
-        schema = json.loads(sp.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Schema is not valid JSON: {e}")
+    schema, schema_state = _schema_for_extraction(name, body)
     try:
         rx = re.compile(body.pattern) if body.pattern else None
     except re.error as e:
@@ -12234,6 +12423,8 @@ def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
     coll = _records.collect_records(pages, label, mode, stem_order)
     wanted = set(body.record_ids) if body.record_ids is not None else None
     fields = _st.schema_fields(schema)
+    waiting = _records_waiting_in_jobs(ann, body.schema_name)
+    info = {"schema_state": schema_state, "n_not_linked": 0, "n_waiting": 0, "n_in_scope": 0}
     plan, skipped, clashed = [], [], []
     for gid in sorted(coll["records"]):
         r = coll["records"][gid]
@@ -12243,7 +12434,16 @@ def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
         if rx and not rx.search(head["stem"]):
             continue
         head_shapes = (by_stem.get(head["stem"]) or {}).get("shapes") or []
-        prev = head_shapes[head["idx"]].get("structured") if 0 <= head["idx"] < len(head_shapes) else None
+        head_shape = head_shapes[head["idx"]] if 0 <= head["idx"] < len(head_shapes) else {}
+        if body.resolved_only and not (head_shape.get("authority") or {}).get("id"):
+            info["n_not_linked"] += 1               # not linked to an entity: not this job's business
+            continue
+        info["n_in_scope"] += 1
+        prev = head_shape.get("structured")
+        if (head["stem"], head["idx"]) in waiting:
+            info["n_waiting"] += 1
+            skipped.append({"id": gid, "reason": f'waiting in overnight job {waiting[(head["stem"], head["idx"])]}'})
+            continue
         if prev and not body.overwrite and _st.has_schema(prev, body.schema_name):
             skipped.append({"id": gid, "reason": "has this schema"})
             continue
@@ -12254,7 +12454,7 @@ def _plan_record_extraction(name: str, body: "ExtractRecordsRequest"):
                 skipped.append({"id": gid, "reason": _st.clash_text(cl)})
             continue
         plan.append((gid, r, head, prev))
-    return label, ann, by_stem, schema, coll, plan, skipped, clashed
+    return label, ann, by_stem, schema, coll, plan, skipped, clashed, info
 
 
 @app.post("/api/project/{name}/extract-records/submit")
@@ -12270,20 +12470,25 @@ def api_extract_records_submit(name: str, body: ExtractRecordsRequest):
         raise HTTPException(status_code=400,
             detail="Batch jobs need an OpenAI-hosted (or Azure) model — "
                    "TK/local models have no batch service.")
-    label, ann, by_stem, schema, coll, plan, skipped, clashed = _plan_record_extraction(name, body)
+    label, ann, by_stem, schema, coll, plan, skipped, clashed, info = _plan_record_extraction(name, body)
     if clashed and body.on_clash == "stop":
         raise HTTPException(status_code=409, detail=_clash_detail(clashed))
     if not plan:
         raise HTTPException(status_code=400, detail="No records to send"
-                            + (f" ({len(skipped)} left out: they have this schema already, "
-                               f"or one of its fields from elsewhere)" if skipped else ""))
+                            + (f" ({len(skipped)} left out: they have this schema already, wait in "
+                               f"an overnight job, or hold one of its fields from elsewhere)" if skipped else ""))
     client = _make_llm_client(body.model)
     provider = _batch_provider(body.model)
     rf = _json_schema_response_format(schema, body.schema_name or "record", True)
+    _keep_schema_copy(name, body, schema, info["schema_state"])
     job_base = {"kind": "records", "model": body.model, "mode": "records",
                 "prompt": body.prompt or _rx.DEFAULT_PROMPT, "json": True,
                 "schema_name": body.schema_name, "record_label": label, "project": name,
                 "on_clash": body.on_clash}
+    if body.authority_job:
+        # a part of one job over an authority: the Entities side lists the parts together
+        job_base["authority_job"] = re.sub(r"[^A-Za-z0-9_.:\-]", "", body.authority_job)[:60]
+        job_base["authority"] = load_config(name).get("record_authority")
 
     def lines():
         for gid, r, head, prev in plan:
@@ -12316,10 +12521,12 @@ def api_extract_records(name: str, body: ExtractRecordsRequest):
     in chunks (`record_ids`) by the batch op, which shows progress."""
     from app import record_extract as _rx
     from app import structured as _st
-    label, ann, by_stem, schema, coll, plan, skipped, clashed = _plan_record_extraction(name, body)
+    label, ann, by_stem, schema, coll, plan, skipped, clashed, info = _plan_record_extraction(name, body)
     blocked = bool(clashed) and body.on_clash == "stop"
     if blocked and not body.dry_run:
         raise HTTPException(status_code=409, detail=_clash_detail(clashed))
+    if not body.dry_run and plan:
+        _keep_schema_copy(name, body, schema, info["schema_state"])
 
     items, failures = [], []
     tokens_in = tokens_out = 0
@@ -12371,6 +12578,8 @@ def api_extract_records(name: str, body: ExtractRecordsRequest):
             "n_planned": len(plan), "n_done": sum(1 for i in items if i.get("ok")),
             "n_failed": len(failures), "n_skipped": len(skipped), "skipped": skipped,
             "n_has_schema": sum(1 for s in skipped if s["reason"] == "has this schema"),
+            "schema_state": info["schema_state"], "n_in_scope": info["n_in_scope"],
+            "n_not_linked": info["n_not_linked"], "n_waiting": info["n_waiting"],
             "n_clash": len(clashed), "clashes": clashed, "blocked": blocked,
             "clash_text": _clash_detail(clashed, lead="") if clashed else None,
             "fields": _st.schema_fields(schema),

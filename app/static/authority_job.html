@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dedust · Record job</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0a1128; color: #ccc; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 13px; }
+  a { color: #93c5fd; }
+  header { position: sticky; top: 0; z-index: 5; background: #0d1b35; border-bottom: 1px solid #1a3a6e; padding: 10px 16px; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0; color: #e0e0e0; }
+  header .meta { color: #8a94a6; }
+  header a.back { margin-left: auto; color: #8a94a6; text-decoration: none; }
+  main { padding: 14px 16px 60px; max-width: 1200px; }
+  h2 { font-size: 13px; color: #fbbf24; margin: 22px 0 8px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .row label { color: #aaa; }
+  select, input[type=number], textarea { background: #0d1b35; border: 1px solid #0f3460; color: #e0e0e0; border-radius: 4px; padding: 5px 8px; font-size: 12px; font-family: inherit; }
+  textarea { width: 100%; resize: vertical; }
+  input[type=checkbox] { accent-color: #e94560; }
+  button { background: #0f3460; border: 1px solid #1a3a6e; color: #e0e0e0; border-radius: 4px; padding: 5px 12px; cursor: pointer; font-size: 12px; }
+  button:hover { border-color: #93c5fd; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.go { background: #14532d; border-color: #1f6b48; }
+  button.stop { background: #7a1d2a; border-color: #b0202a; }
+  table { border-collapse: collapse; width: 100%; }
+  th { background: #12224a; color: #cde; text-align: left; padding: 6px 8px; border-bottom: 1px solid #2a4a8e; font-weight: 600; }
+  td { padding: 5px 8px; border-bottom: 1px solid #14223f; vertical-align: top; }
+  td.n, th.n { text-align: right; }
+  .hint { color: #667; font-size: 11px; }
+  .bad { color: #f87171; }
+  .warn { color: #fbbf24; }
+  .ok { color: #86efac; }
+  .dim { color: #8a94a6; }
+  #status { margin: 10px 0 4px; min-height: 3.6em; white-space: pre-line; color: #cde; }
+  #bar-wrap { height: 5px; background: #14223f; border-radius: 3px; overflow: hidden; display: none; }
+  #bar { height: 100%; width: 0; background: #22c55e; transition: width 0.3s; }
+  #log { margin-top: 8px; max-height: 300px; overflow: auto; background: #0d1b35; border: 1px solid #14223f; border-radius: 4px; padding: 6px 8px; font-family: ui-monospace, monospace; font-size: 11px; color: #9aa7bd; white-space: pre-wrap; display: none; }
+  #confirm { display: none; margin: 10px 0; padding: 8px 10px; border-left: 3px solid #e94560; background: #0d1b35; white-space: pre-line; }
+  #confirm .btns { margin-top: 8px; display: flex; gap: 8px; }
+  .chip { display: inline-block; padding: 1px 7px; border-radius: 3px; background: #1a2740; font-size: 11px; }
+  .job { border: 1px solid #14223f; border-radius: 4px; margin-bottom: 10px; }
+  .job-head { padding: 6px 8px; background: #0d1b35; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+<script src="/static/js/roles.js"></script>
+</head>
+<body>
+<header>
+  <h1 id="title">🧩 Record job</h1>
+  <span class="meta" id="meta"></span>
+  <a class="back" id="back-browser" href="#">entity browser ↗</a>
+  <a class="back" style="margin-left:0" href="/static/dashboard.html">← dashboard</a>
+</header>
+<main>
+  <div class="hint" style="margin-bottom:12px;">
+    One extraction over every project linked to this authority: one schema, one model, one run.
+    The answers land where they always do, in each record's own JSON in its own project.
+    A record that already has the schema, or already holds one of its fields, is left out and counted; the job goes on.
+    So the same job can be run again whenever gaps were filled: it only asks what is still missing.
+  </div>
+
+  <div class="row">
+    <label>Schema</label>
+    <select id="schema" style="min-width:260px;" onchange="planClear()"></select>
+    <label>Model</label>
+    <select id="model" style="min-width:200px;" onchange="localStorage.setItem('authJobModel', this.value)"></select>
+    <label title="Images per record; later fragments of a very long record go in as text only">max images</label>
+    <input id="maxfrag" type="number" min="1" max="30" value="8" style="width:56px;">
+  </div>
+  <textarea id="prompt" rows="2" placeholder="Prompt (optional). Text typed here is used INSTEAD of the built-in prompt, so it must be complete: say that the images are the fragments of one record in reading order, and what to extract."></textarea>
+  <div class="row" style="margin-top:8px;">
+    <label title="Only records that are linked to an entity of this authority. Off: every record of the linked projects."><input type="checkbox" id="linked-only" checked onchange="planClear()"> linked records only</label>
+    <label title="Off: records that already have this schema are left out, so a second run only fills the gaps. On: they are asked again and what this schema wrote before is replaced (fields edited by hand stay)."><input type="checkbox" id="replace" onchange="planClear()"> replace existing</label>
+    <label title="Attach the text the pages hold for each fragment"><input type="checkbox" id="with-text" checked> attach page text</label>
+    <label class="ok" title="Send the requests to the provider's batch service instead of calling live: half price, usually minutes, at most 24 h. Needs an OpenAI / Azure model. The answers are written with ⬇ Apply below when the parts are completed."><input type="checkbox" id="overnight" style="accent-color:#22c55e;"> 🌙 as overnight jobs (half price)</label>
+  </div>
+  <div class="row">
+    <button id="btn-plan" onclick="plan()">Dry run: count what would be sent</button>
+    <button id="btn-run" class="go" onclick="run()">▶ Run</button>
+    <button id="btn-stop" class="stop" style="display:none;" onclick="stopRun()">■ Stop</button>
+  </div>
+
+  <div id="confirm"></div>
+  <div id="status"></div>
+  <div id="bar-wrap"><div id="bar"></div></div>
+
+  <h2>The linked projects</h2>
+  <table>
+    <thead><tr>
+      <th>year</th><th>project</th>
+      <th class="n" title="Records of the project (after 'linked records only')">records</th>
+      <th class="n" title="Records this run would ask the model about">to send</th>
+      <th class="n" title="Left out: the record already has this schema">have it</th>
+      <th class="n" title="Left out: the record already holds one of the schema's fields from another schema">field there</th>
+      <th class="n" title="Left out: the record sits in an overnight job of this schema that is not applied yet">waiting</th>
+      <th class="n" title="Not part of the job: the record is not linked to an entity">not linked</th>
+      <th>state</th>
+    </tr></thead>
+    <tbody id="tbody"><tr><td colspan="9" class="dim">Loading…</td></tr></tbody>
+  </table>
+  <div id="log"></div>
+
+  <h2>Overnight jobs over this authority
+    <button onclick="loadJobs(true)" style="margin-left:10px;" title="Ask the provider for the current status of every part">⟳ refresh</button>
+    <button onclick="applyAll()" title="Write the answers of every completed part onto the records">⬇ Apply all completed</button>
+  </h2>
+  <div id="jobs" class="dim">Loading…</div>
+</main>
+<script>
+const AUTH = new URLSearchParams(location.search).get('authority') || '';
+const CHUNK = 3;                       // records per live call (one model call each)
+let projects = [];                     // [{name, source_year}] linked to the authority, by year
+let schemas = [];                      // [{key, name, from, n_have}] choices of the picker
+let rows = {};                         // project -> the dry run's answer or {error}
+let running = false, stopFlag = false, statusTimer = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $ = id => document.getElementById(id);
+function dur(ms) { const s = Math.round(ms / 1000); return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`; }
+function log(line) { const el = $('log'); el.style.display = 'block'; el.textContent += line + '\n'; el.scrollTop = el.scrollHeight; }
+function setStatus(t) { $('status').textContent = t; }
+function setBar(frac) { $('bar-wrap').style.display = frac == null ? 'none' : 'block'; if (frac != null) $('bar').style.width = `${Math.round(100 * frac)}%`; }
+
+async function api(method, url, body) {
+  const r = await fetch(url, {method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(d.detail || `HTTP ${r.status}`); e.status = r.status; throw e; }
+  return d;
+}
+
+// An inline question instead of a browser popup: resolves true / false.
+function confirmInline(text, yes) {
+  return new Promise(res => {
+    const el = $('confirm');
+    el.style.display = 'block';
+    el.innerHTML = `<div>${esc(text)}</div><div class="btns"><button class="go" id="cf-yes">${esc(yes)}</button><button id="cf-no">Cancel</button></div>`;
+    const done = v => { el.style.display = 'none'; el.innerHTML = ''; res(v); };
+    $('cf-yes').onclick = () => done(true);
+    $('cf-no').onclick = () => done(false);
+  });
+}
+
+function base() {
+  const [from, name] = ($('schema').value || '|').split('|');
+  return {
+    schema_name: name, schema_from: from,
+    model: $('model').value,
+    prompt: $('prompt').value.trim() || null,
+    overwrite: $('replace').checked,
+    resolved_only: $('linked-only').checked,
+    with_text: $('with-text').checked,
+    max_fragments: parseInt($('maxfrag').value, 10) || 8,
+    on_clash: 'skip',                 // a record that holds the field is named and left out; the job goes on
+  };
+}
+
+// ── set-up: the linked projects, the schemas they hold, the models ──────────
+async function init() {
+  if (!AUTH) { $('tbody').innerHTML = '<tr><td colspan="9" class="dim">No authority given. Open this page from the dashboard\'s Entities view.</td></tr>'; return; }
+  $('back-browser').href = `/static/entities.html?authority=${encodeURIComponent(AUTH)}`;
+  try {
+    const g = ((await api('GET', '/api/entities/groups')).groups || []).find(x => x.file === AUTH);
+    if (!g) throw new Error(`Authority file not found: ${AUTH}`);
+    projects = g.projects || [];
+    document.title = `Dedust · record job · ${g.authority || AUTH}`;
+    $('title').textContent = `🧩 Record job over 🏛 ${g.authority || AUTH}`;
+    $('meta').textContent = `${g.n_entities ?? '?'} entities · ${projects.length} linked project(s)`;
+  } catch (e) { $('tbody').innerHTML = `<tr><td colspan="9" class="bad">${esc(e.message || e)}</td></tr>`; return; }
+  renderTable();
+  await Promise.all([loadSchemas(), loadModels()]);
+  loadJobs(false);
+}
+
+async function loadSchemas() {
+  // every schema a linked project holds; identical copies are one choice
+  let all = [];
+  try { all = (await api('GET', '/api/schemas/catalog')).schemas || []; } catch (e) { /* none */ }
+  const linked = new Set(projects.map(p => p.name));
+  const seen = {};
+  for (const s of all) {
+    if (!linked.has(s.project)) continue;
+    const text = JSON.stringify(s.schema);
+    const k = s.name + '\u0000' + text;
+    (seen[k] = seen[k] || {name: s.name, from: s.project, n: 0, fields: Object.keys((s.schema || {}).properties || {})}).n++;
+  }
+  schemas = Object.values(seen).sort((a, b) => a.name.localeCompare(b.name));
+  const dupName = {};
+  schemas.forEach(s => { dupName[s.name] = (dupName[s.name] || 0) + 1; });
+  const sel = $('schema');
+  sel.innerHTML = schemas.length
+    ? schemas.map(s => `<option value="${esc(s.from)}|${esc(s.name)}" title="fields: ${esc(s.fields.join(', '))}">${esc(s.name)} · ` +
+        (dupName[s.name] > 1 ? `as in ${esc(s.from)} (differs between projects)` : `in ${s.n} of ${projects.length} project(s)`) + `</option>`).join('')
+    : '<option value="">no linked project has a schema yet</option>';
+  if (!schemas.length) setStatus('Make the schema in one of the linked projects first (editor → LLM panel → JSON), then come back: the job copies it to the others.');
+}
+
+async function loadModels() {
+  // the same list as the editor's batch panel (one place to keep it)
+  const sel = $('model');
+  let html = '';
+  try {
+    const doc = new DOMParser().parseFromString(await (await fetch('/static/index.html')).text(), 'text/html');
+    html = doc.getElementById('batch-llm-model')?.innerHTML || '';
+  } catch (e) { /* fall back below */ }
+  sel.innerHTML = html || '<option value="gpt-4.1-mini">4.1-mini</option><option value="gpt-4.1">4.1</option><option value="gpt-4o-mini">4o-mini</option>';
+  const saved = localStorage.getItem('authJobModel');
+  if (saved && [...sel.options].some(o => o.value === saved)) sel.value = saved;
+}
+
+// ── the table of linked projects ───────────────────────────────────────────
+function planClear() { if (running) return; rows = {}; renderTable(); setStatus(''); }
+
+function renderTable() {
+  if (!projects.length) { $('tbody').innerHTML = '<tr><td colspan="9" class="dim">No project resolves against this authority yet.</td></tr>'; return; }
+  $('tbody').innerHTML = projects.map(p => {
+    const r = rows[p.name];
+    const num = v => v == null ? '<span class="dim">·</span>' : v ? String(v) : '<span class="dim">0</span>';
+    let state = '<span class="dim">not counted yet</span>';
+    if (r && r.error) state = `<span class="bad">left out: ${esc(r.error)}</span>`;
+    else if (r) {
+      const bits = [];
+      if (r.schema_state === 'copy') bits.push('<span class="dim">gets a copy of the schema</span>');
+      if (r.live) bits.push(esc(r.live));
+      else if (r.pending) bits.push('<span class="warn">counting…</span>');
+      state = bits.join(' · ') || '<span class="ok">ready</span>';
+    }
+    return `<tr><td>${esc(p.source_year ?? '?')}</td><td>${esc(p.name)}</td>` +
+      `<td class="n">${num(r && !r.error ? r.n_in_scope : null)}</td><td class="n">${r && !r.error && r.n_planned ? `<b>${r.n_planned}</b>` : num(r && !r.error ? r.n_planned : null)}</td>` +
+      `<td class="n">${num(r && !r.error ? r.n_has_schema : null)}</td><td class="n">${r && !r.error && r.n_clash ? `<span class="warn" title="${esc(r.clash_text || '')}">${r.n_clash}</span>` : num(r && !r.error ? r.n_clash : null)}</td>` +
+      `<td class="n">${num(r && !r.error ? r.n_waiting : null)}</td><td class="n">${num(r && !r.error ? r.n_not_linked : null)}</td><td>${state}</td></tr>`;
+  }).join('');
+}
+
+// Why a project is left out, in plain words.
+function leftOutReason(e) {
+  if (e.status === 403) return 'you may not run jobs in this project (needs the manage role)';
+  return e.message || String(e);
+}
+
+// The dry run: one call per project, so the table fills in as it goes.
+async function plan() {
+  const b = base();
+  if (!b.schema_name) { setStatus('Pick a schema first.'); return null; }
+  rows = {};
+  $('btn-plan').disabled = true;
+  const t0 = Date.now();
+  for (let i = 0; i < projects.length; i++) {
+    const p = projects[i];
+    rows[p.name] = {pending: true};
+    renderTable();
+    setStatus(`Counting… project ${i + 1} of ${projects.length}: ${p.name}\n(reads every page of the project; ${dur(Date.now() - t0)} so far)`);
+    try { rows[p.name] = await api('POST', `/api/project/${encodeURIComponent(p.name)}/extract-records`, {...b, dry_run: true}); }
+    catch (e) { rows[p.name] = {error: leftOutReason(e)}; }
+    renderTable();
+  }
+  $('btn-plan').disabled = false;
+  const t = totals();
+  setStatus(planText(t));
+  return t;
+}
+
+function totals() {
+  const t = {projects: 0, left_out: 0, planned: 0, have: 0, clash: 0, waiting: 0, not_linked: 0, images: 0, fields: []};
+  for (const p of projects) {
+    const r = rows[p.name];
+    if (!r || r.error) { if (r) t.left_out++; continue; }
+    if (r.n_planned) t.projects++;
+    t.planned += r.n_planned; t.have += r.n_has_schema; t.clash += r.n_clash; t.waiting += r.n_waiting; t.not_linked += r.n_not_linked;
+    t.images += (r.items || []).reduce((a, i) => a + (i.n_images || 0), 0);
+    if ((r.fields || []).length) t.fields = r.fields;
+  }
+  return t;
+}
+function planText(t) {
+  const b = base();
+  return `${t.planned} record(s) to send in ${t.projects} project(s) with "${b.schema_name}" (${b.model}) · ${t.images} image(s)` +
+    (t.fields.length ? ` · writes the fields: ${t.fields.join(', ')}` : '') + '\n' +
+    `left out: ${t.have} already have it` + (b.overwrite ? '' : ' (tick "replace existing" to ask them again)') +
+    `, ${t.clash} hold one of the fields from another schema, ${t.waiting} wait in an overnight job` +
+    (b.resolved_only ? `, ${t.not_linked} not linked to an entity` : '') +
+    (t.left_out ? `\n${t.left_out} project(s) left out: see the table` : '');
+}
+
+// ── the run ────────────────────────────────────────────────────────────────
+function stopRun() { stopFlag = true; $('btn-stop').textContent = 'stopping after this portion…'; $('btn-stop').disabled = true; }
+function busy(on) {
+  running = on; stopFlag = false;
+  $('btn-plan').disabled = on; $('btn-run').disabled = on;
+  $('btn-stop').style.display = on ? '' : 'none'; $('btn-stop').disabled = false; $('btn-stop').textContent = '■ Stop';
+  ['schema', 'model', 'prompt', 'linked-only', 'replace', 'with-text', 'overnight', 'maxfrag'].forEach(id => { $(id).disabled = on; });
+  if (!on) { clearInterval(statusTimer); statusTimer = null; }
+}
+
+async function run() {
+  if (running || $('btn-run').disabled) return;
+  $('btn-run').disabled = true;                 // no second run while the first is still counting
+  let t;
+  try { t = await plan(); } finally { $('btn-run').disabled = false; }
+  if (!t) return;
+  if (!t.planned) { setStatus('Nothing to do.\n' + planText(t)); return; }
+  const b = base();
+  const overnight = $('overnight').checked;
+  const ok = await confirmInline(planText(t) + '\n\n' + (overnight
+    ? 'Submit as overnight jobs, one per project (half price)? The answers are written later with ⬇ Apply.'
+    : 'One model call per record, project after project. The answer is added to each record\'s JSON; nothing that is there is touched.'),
+    overnight ? '🌙 Submit' : '▶ Run');
+  if (!ok) return;
+  $('log').textContent = '';
+  busy(true);
+  try { if (overnight) await runOvernight(b); else await runLive(b, t); }
+  catch (e) { setStatus('Error: ' + (e.message || e)); }
+  busy(false);
+}
+
+async function runLive(b, t) {
+  const t0 = Date.now();
+  let done = 0, failed = 0, leftOut = 0, tin = 0, tout = 0, now = '', sentAt = Date.now();
+  const paint = () => {
+    const n = done + failed + leftOut;
+    const el = Date.now() - t0;
+    const eta = n ? ` · about ${dur(el / n * (t.planned - n))} left` : '';
+    setStatus(`${n} of ${t.planned} · ${done} written` + (failed ? `, ${failed} failed` : '') + (leftOut ? `, ${leftOut} left out` : '') +
+      `\nrunning for ${dur(el)}${eta}` + (stopFlag ? ' · stopping after this portion…' : '') +
+      `\nnow: ${now} · sent ${Math.round((Date.now() - sentAt) / 1000)} s ago`);
+    setBar(n / Math.max(1, t.planned));
+  };
+  statusTimer = setInterval(paint, 1000);
+  for (const p of projects) {
+    const r = rows[p.name];
+    if (!r || r.error || !r.n_planned) continue;
+    const ids = r.items.map(i => i.id);
+    const names = Object.fromEntries(r.items.map(i => [i.id, i.name]));
+    let pd = 0, pf = 0, bad = 0;
+    log(`── ${p.source_year ?? '?'} · ${p.name}: ${ids.length} record(s)`);
+    for (let k = 0; k < ids.length && !stopFlag; k += CHUNK) {
+      const part = ids.slice(k, k + CHUNK);
+      now = `${p.name} · record ${part[0]}${part.length > 1 ? ' and ' + (part.length - 1) + ' more' : ''}`;
+      sentAt = Date.now(); paint();
+      r.live = `${pd + pf} of ${ids.length}…`; renderTable();
+      let d;
+      try { d = await api('POST', `/api/project/${encodeURIComponent(p.name)}/extract-records`, {...b, record_ids: part, dry_run: false}); bad = 0; }
+      catch (e) {
+        log(`   ✕ records ${part.join(', ')}: ${e.message || e}`);
+        failed += part.length; pf += part.length;
+        if (++bad >= 3) { log(`   ■ ${p.name}: three calls failed in a row, moving on to the next project`); break; }
+        continue;
+      }
+      tin += d.tokens_in || 0; tout += d.tokens_out || 0;
+      for (const it of d.items || []) {
+        if (it.ok) { done++; pd++; log(`   ✓ record ${it.id} · ${names[it.id] || ''}`); }
+        else { failed++; pf++; log(`   ✕ record ${it.id} · ${names[it.id] || ''}: ${it.error || 'failed'}`); }
+      }
+      // asked for but not answered: the record changed meanwhile (has the schema now, or holds the field)
+      const answered = new Set((d.items || []).map(i => i.id));
+      for (const id of part) if (!answered.has(id)) {
+        leftOut++;
+        const why = (d.skipped || []).find(s => s.id === id)?.reason || 'changed meanwhile';
+        log(`   – record ${id} · ${names[id] || ''}: left out (${why})`);
+      }
+    }
+    r.live = `${pd} written` + (pf ? `, ${pf} failed` : '') + (stopFlag && pd + pf < ids.length ? ' · stopped' : '');
+    renderTable();
+    if (stopFlag) break;
+  }
+  clearInterval(statusTimer); statusTimer = null;
+  setBar(null);
+  setStatus(`${stopFlag ? '■ stopped' : '✓ done'}: ${done} record(s) written` + (failed ? `, ${failed} failed` : '') + (leftOut ? `, ${leftOut} left out` : '') +
+    ` · ${dur(Date.now() - t0)} · tokens ${tin}→${tout}` +
+    (failed ? '\nRun the job again to retry what failed: everything that was written is left out.' : ''));
+}
+
+async function runOvernight(b) {
+  const pad = n => String(n).padStart(2, '0');
+  const d0 = new Date();
+  const tag = `aj-${d0.getUTCFullYear()}${pad(d0.getUTCMonth() + 1)}${pad(d0.getUTCDate())}-${pad(d0.getUTCHours())}${pad(d0.getUTCMinutes())}${pad(d0.getUTCSeconds())}`;
+  let sent = 0, parts = 0;
+  const todo = projects.filter(p => rows[p.name] && !rows[p.name].error && rows[p.name].n_planned);
+  for (let i = 0; i < todo.length && !stopFlag; i++) {
+    const p = todo[i], r = rows[p.name];
+    const t0 = Date.now();
+    let note = 'packaging the images…';
+    const paint = () => setStatus(`Submitting… project ${i + 1} of ${todo.length}: ${p.name} (${r.n_planned} record(s))\n${note}\n${dur(Date.now() - t0)} on this project`);
+    statusTimer = setInterval(paint, 1000); paint();
+    r.live = 'submitting…'; renderTable();
+    try {
+      const resp = await fetch(`/api/project/${encodeURIComponent(p.name)}/extract-records/submit`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...b, authority_job: tag})});
+      if (!resp.ok) { const m = await resp.json().catch(() => ({})); throw new Error(m.detail || `HTTP ${resp.status}`); }
+      const reader = resp.body.getReader(), dec = new TextDecoder();
+      let buf = '', n = 0, ids = [];
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, {stream: true});
+        const chunks = buf.split('\n\n'); buf = chunks.pop();
+        for (const c of chunks) {
+          if (!c.startsWith('data: ')) continue;
+          let ev; try { ev = JSON.parse(c.slice(6)); } catch { continue; }
+          if (ev.type === 'building') note = `packaging… ${ev.requests} record(s), about ${ev.mb} MB so far`;
+          else if (ev.type === 'uploading') note = `uploading ${ev.requests} record(s) (${ev.mb} MB) to the provider…`;
+          else if (ev.type === 'chunk_done') { n += ev.cells; ids.push(ev.id); }
+          else if (ev.type === 'error') throw new Error(ev.error);
+        }
+      }
+      sent += n; parts += ids.length;
+      r.live = `🌙 ${n} record(s) submitted (${ids.join(', ')})`;
+      log(`🌙 ${p.name}: ${n} record(s) submitted as ${ids.join(', ')}`);
+    } catch (e) {
+      r.live = `✕ not submitted: ${e.message || e}`;
+      log(`✕ ${p.name}: not submitted: ${e.message || e}`);
+    }
+    clearInterval(statusTimer); statusTimer = null;
+    renderTable();
+  }
+  setStatus(`${stopFlag ? '■ stopped' : '🌙 submitted'}: ${sent} record(s) in ${parts} part(s), job ${tag}.\n` +
+    'The parts are listed below. ⟳ refresh asks the provider how far they are; ⬇ Apply all completed writes the answers.');
+  await loadJobs(false);
+}
+
+// ── overnight jobs over this authority ─────────────────────────────────────
+let jobList = [];
+async function loadJobs(refresh) {
+  const el = $('jobs');
+  if (refresh) el.insertAdjacentHTML('afterbegin', '<div class="warn" id="jobs-wait">asking the provider…</div>');
+  try {
+    const d = await api('GET', `/api/entities/extract-jobs?authority=${encodeURIComponent(AUTH)}&refresh=${refresh ? 'true' : 'false'}`);
+    jobList = d.jobs || [];
+    if (!jobList.length) { el.innerHTML = '<span class="dim">None yet.</span>'; return; }
+    el.innerHTML = jobList.map(j => {
+      const done = j.parts.filter(p => p.status === 'applied').length;
+      const ready = j.parts.filter(p => p.status === 'completed').length;
+      return `<div class="job"><div class="job-head"><b>${esc(j.id)}</b><span class="chip">${esc(j.schema_name || '')}</span><span class="dim">${esc(j.model || '')}</span>` +
+        `<span class="dim">submitted ${esc(String(j.submitted || '').slice(0, 16).replace('T', ' '))} UTC</span>` +
+        `<span>${j.parts.length} part(s): ${done} applied${ready ? `, <span class="ok">${ready} ready to apply</span>` : ''}</span></div>` +
+        `<table><tbody>` + j.parts.map(p => {
+          const c = p.counts || {};
+          const st = p.status === 'applied' ? `<span class="ok">applied: ${p.applied_cells ?? '?'} record(s) written</span>`
+            : p.status === 'completed' ? '<span class="ok">completed: ready to apply</span>'
+            : ['failed', 'expired', 'cancelled'].includes(p.status) ? `<span class="bad">${esc(p.status)}${p.status_note ? ': ' + esc(p.status_note) : ''}</span>`
+            : `<span class="warn">${esc(p.status || '?')}</span>` + (c.total ? ` <span class="dim">${c.completed || 0} of ${c.total} answered</span>` : '');
+          return `<tr><td style="width:60px;">${esc(p.source_year ?? '?')}</td><td>${esc(p.project)}</td><td>${esc(p.job)}</td><td class="n">${p.n_cells ?? '?'} record(s)</td><td>${st}` +
+            (p.failed_requests ? ` <span class="warn">${p.failed_requests} request(s) failed</span>` : '') + `<span id="part-${esc(j.id)}-${esc(p.project)}-${esc(p.job)}"></span></td></tr>`;
+        }).join('') + `</tbody></table></div>`;
+    }).join('') + (d.hidden_projects ? `<div class="hint">${d.hidden_projects} linked project(s) you may not view are not shown.</div>` : '') +
+      '<div class="hint">A part that failed applied nothing: run the job again and that project is sent anew. A part is an ordinary overnight job of its project and can also be handled there (editor → ⚙ Batch → 🧩 Records: extract).</div>';
+  } catch (e) { el.innerHTML = `<span class="bad">${esc(e.message || e)}</span>`; }
+}
+
+async function applyAll() {
+  const todo = [];
+  jobList.forEach(j => j.parts.forEach(p => { if (p.status === 'completed' && p.may_manage) todo.push({j, p}); }));
+  if (!todo.length) { setStatus('No completed part to apply. ⟳ refresh first: a part becomes "completed" when the provider has answered every record.'); return; }
+  let written = 0, left = 0, bad = 0;
+  for (let i = 0; i < todo.length; i++) {
+    const {j, p} = todo[i];
+    setStatus(`Applying… part ${i + 1} of ${todo.length}: ${p.project} ${p.job}`);
+    try {
+      const d = await api('POST', `/api/llm_batch/apply?folder=${encodeURIComponent(p.folder)}&job=${encodeURIComponent(p.job)}`);
+      written += d.applied_cells || 0; left += d.n_clash || 0;
+      log(`⬇ ${p.project} ${p.job}: ${d.applied_cells} record(s) written` + (d.failed_requests ? `, ${d.failed_requests} request(s) failed` : '') +
+        (d.bad_json ? `, ${d.bad_json} invalid JSON` : '') + (d.n_clash ? ` · ${d.clash_text}` : ''));
+    } catch (e) { bad++; log(`✕ ${p.project} ${p.job}: ${e.message || e}`); }
+  }
+  setStatus(`⬇ applied ${todo.length - bad} part(s): ${written} record(s) written` + (left ? `, ${left} left out (the field was already there)` : '') + (bad ? `, ${bad} part(s) failed: see the log` : ''));
+  await loadJobs(false);
+}
+
+init();
+</script>
+</body>
+</html>

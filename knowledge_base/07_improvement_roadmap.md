@@ -248,7 +248,17 @@ none built):*
    project. Re-running the SAME schema is not a clash: it replaces its own
    fields, hand-edited ones excepted.
 10. **Record jobs over an authority: every linked project in one run**
-   (the user's idea, 2026-12-07; not built; item 9 is built since
+   **BUILT 2026-12-08** (`authority_job.html`; 00 §8, 05). How the points
+   below were settled: (a) the schema is picked from a linked project and
+   copied to the others when the run writes; a project with a different
+   schema of that name is left out and named; (b) the per-project routes
+   check the rights, a refused project is named in the table; (c) the dry
+   run counts per project; (d) overnight parts are ordinary project jobs
+   with a common tag, listed as one job with one Apply; a failed part
+   applied nothing, so running the job again sends that project anew;
+   (e) item 9. Not built: the entity × source-year export; a cache of the
+   pages between the calls of a long live run.
+   (the user's idea, 2026-12-07; item 9 is built since
    2026-12-08). The user's rule for it (2026-12-08): the job is run again
    and again as gaps are filled, so a record that already has the schema
    (or already holds one of its fields) is noted and left out, never a

@@ -980,7 +980,7 @@
           <span>Model</span>
           <select id="batch-recx-model" style="min-width:120px;background:#0d1b35;border:1px solid #0f3460;color:#e0e0e0;border-radius:4px;padding:4px 6px;font-size:12px;"></select>
         </div>
-        <textarea id="batch-recx-prompt" rows="2" placeholder="Prompt (optional — the built-in one explains fragments, continuations and attached text; add volume-specific hints here)"
+        <textarea id="batch-recx-prompt" rows="2" placeholder="Prompt (optional). Text typed here is used INSTEAD of the built-in prompt, so it must be complete: say that the images are the fragments of one record in reading order, and what to extract."
           style="background:#0d1b35;border:1px solid #0f3460;color:#e0e0e0;border-radius:4px;padding:6px 8px;font-size:12px;resize:vertical;width:100%;box-sizing:border-box;"></textarea>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:11px;color:#aaa;">
           <label class="row" style="margin:0;" title="Off: records that already have this schema are left out, so a second run only fills the gaps. On: they are run again and what this schema wrote before is replaced (fields you edited by hand stay; fields of other schemas are never touched)">
@@ -1741,6 +1741,7 @@
 <script src="js/dup_report.js"></script>
 <script src="js/dataset_report.js"></script>
 <script src="js/records.js"></script>
+<script src="js/records_express.js"></script>
 <script src="js/crops.js"></script>
 <script src="js/dataset_decl.js"></script>
 <script src="js/presence.js"></script>

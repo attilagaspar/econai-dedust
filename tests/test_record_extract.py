@@ -424,7 +424,12 @@ def test_batch_apply_folds_in_and_stops_on_a_field_that_arrived_meanwhile(client
         return client.get("/api/llm_batch/jobs", params={"folder": ann, "refresh": "false"}).json()["jobs"][-1]["id"]
 
     job_stop = submit()                       # records 1 and 2: neither holds `seat` or `capital` yet
-    job_skip = submit(on_clash="skip")
+    # the same records cannot be sent twice while they wait, so the second
+    # job (told to leave clashing records out) is a copy of the first
+    jobs = srv._llm_jobs_load(ann)
+    jobs.append({**jobs[-1], "id": "job-skip", "on_clash": "skip"})
+    srv._llm_jobs_save(ann, jobs)
+    job_skip = "job-skip"
     # meanwhile another schema writes `seat` onto record 1
     assert srv._fold_structured(Path(ann) / "p1.json", 0, {"name": "A", "seat": "Budapest", "founded": None},
                                 "identity", "m", "t") is not None

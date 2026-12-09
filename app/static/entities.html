@@ -72,7 +72,8 @@
     <option value="dup">merged (duplicate_of)</option>
   </select>
   <span id="msg"></span>
-  <a class="back" href="/static/dashboard.html">← dashboard</a>
+  <a class="back" id="job-link" href="#" title="One extraction with a schema over the records of every linked project">🧩 record job ↗</a>
+  <a class="back" style="margin-left:0" href="/static/dashboard.html">← dashboard</a>
 </header>
 <main>
   <div class="pager" id="pager-top"></div>
@@ -213,6 +214,7 @@ async function load() {
   document.getElementById('open').innerHTML = openHtml;
 }
 if (params.get('q')) document.getElementById('q').value = params.get('q');
+document.getElementById('job-link').href = `/static/authority_job.html?authority=${encodeURIComponent(AUTH)}`;
 load();
 </script>
 </body>

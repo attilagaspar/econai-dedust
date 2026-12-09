@@ -648,3 +648,88 @@ def test_a_decision_by_hand_carries_who_made_it(project, auth_dir, monkeypatch):
     r = c.post(f"/api/project/{project}/records/resolve", headers=h,
                json={"gid": 1, "outcome": "same", "entity_id": "F000001", "source": "auto"})
     assert r.status_code == 200 and "by" not in r.json()["mark"]
+
+
+# ── express mode: undo of one decision, candidates for several records ─────
+
+def _undo(client, project, gid):
+    return client.post(f"/api/project/{project}/records/undo-decision", json={"gid": gid})
+
+
+def test_undo_of_one_decision_removes_what_it_wrote(client, project, auth_dir):
+    before = _auth(auth_dir)
+    # same: the slice and the printed name go, the mark goes
+    client.post(f"/api/project/{project}/records/resolve", json={"gid": 1, "outcome": "same", "entity_id": "F000001"})
+    r = _undo(client, project, 1)
+    assert r.status_code == 200, r.text
+    assert r.json()["outcome"] == "same" and r.json()["counts"]["slices"] == 1
+    e = next(x for x in _auth(auth_dir)["entities"] if x["id"] == "F000001")
+    assert e["slices"] == before["entities"][0]["slices"] and e["aliases"] == before["entities"][0]["aliases"]
+    assert "authority" not in _head(project)
+    assert _undo(client, project, 1).status_code == 409            # nothing left to take back
+    # new: the entity it made goes, and its id is not given out again
+    assert client.post(f"/api/project/{project}/records/resolve", json={"gid": 2, "outcome": "new"}).json()["entity"]["id"] == "F000004"
+    assert _undo(client, project, 2).status_code == 200
+    assert [x["id"] for x in _auth(auth_dir)["entities"]] == ["F000001", "F000002", "F000003"]
+    assert "authority" not in _head(project, 1)
+    assert client.post(f"/api/project/{project}/records/resolve", json={"gid": 2, "outcome": "new"}).json()["entity"]["id"] == "F000005"
+    # successor: the entity and the edge go
+    d = client.post(f"/api/project/{project}/records/resolve",
+                    json={"gid": 3, "outcome": "successor", "entity_id": "F000003", "edge_type": "successor"}).json()
+    assert d["entity"]["id"] == "F000006" and len(_auth(auth_dir)["edges"]) == 1
+    r = _undo(client, project, 3)
+    assert r.status_code == 200 and r.json()["edge"]["from"] == "F000003"
+    auth = _auth(auth_dir)
+    assert auth["edges"] == [] and auth["counts"]["edges"] == 0 and "F000006" not in [x["id"] for x in auth["entities"]]
+    assert "authority" not in _head(project, 2)
+    assert _undo(client, project, 99).status_code == 404
+
+
+def test_undo_of_one_decision_is_refused_when_something_rests_on_it(client, project, auth_dir):
+    # record 2 becomes a new entity, record 3 its successor: the first can no longer be taken back
+    client.post(f"/api/project/{project}/records/resolve", json={"gid": 2, "outcome": "new"})
+    client.post(f"/api/project/{project}/records/resolve",
+                json={"gid": 3, "outcome": "successor", "entity_id": "F000004", "edge_type": "rename"})
+    snap = _auth(auth_dir)
+    r = _undo(client, project, 2)
+    assert r.status_code == 409 and "linked" in r.json()["detail"]
+    assert _auth(auth_dir) == snap and _head(project, 1)["authority"]["id"] == "F000004"
+    # in the order they were made, backwards, both go
+    assert _undo(client, project, 3).status_code == 200
+    assert _undo(client, project, 2).status_code == 200
+    auth = _auth(auth_dir)
+    assert auth["edges"] == [] and len(auth["entities"]) == 3
+
+
+def test_undo_one_leaves_an_entity_that_holds_another_records_listing():
+    data = {"entities": [{"id": "F000004", "name": "X", "aliases": [], "slices": [
+        {"as_of": 1882, "source": "p82", "provenance": {"project": "p82", "stem": "p1", "group_id": 2}},
+        {"as_of": 1887, "source": "p87", "provenance": {"project": "p87", "stem": "p9", "group_id": 5}}]}], "edges": []}
+    snap = json.loads(json.dumps(data))
+    res = rr.undo_one(data, "p82", {"stem": "p1", "idx": 0, "id": "F000004", "outcome": "new", "group_id": 2})
+    assert res["refused"] and "p87" in res["refused"] and data == snap
+    # the later record's own decision (same) can be taken back: only its listing goes
+    res = rr.undo_one(data, "p87", {"stem": "p9", "idx": 0, "id": "F000004", "outcome": "same", "group_id": 5})
+    assert res["refused"] is None and [s["source"] for s in data["entities"][0]["slices"]] == ["p82"]
+
+
+def test_candidates_for_several_records_in_one_call(client, project):
+    r = client.get(f"/api/project/{project}/records/candidates-many?gids=1,2,99&k=5")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["authority_file"] == AUTH and d["source_year"] == 1882 and set(d["items"]) == {"1", "2", "99"}
+    one = client.get(f"/api/project/{project}/records/candidates?gid=1&k=5").json()
+    assert [c["id"] for c in d["items"]["1"]["candidates"]] == [c["id"] for c in one["candidates"]]
+    assert d["items"]["1"]["candidates"][0]["id"] == "F000001" and d["items"]["1"]["auto"] == one["auto"]
+    assert "error" in d["items"]["99"]
+    assert client.get(f"/api/project/{project}/records/candidates-many?gids=a,b").status_code == 400
+    assert client.get(f"/api/project/{project}/records/candidates-many?gids=" + ",".join(str(i) for i in range(21))).status_code == 400
+
+
+def test_express_mode_is_wired_into_the_record_browser():
+    static = srv.Path(srv.__file__).parent / "static"
+    js = (static / "js" / "records_express.js").read_text(encoding="utf-8")
+    assert "function openRecordExpress" in js and "/records/undo-decision" in js and "/records/candidates-many" in js
+    assert "confirm(" not in js                                    # no blocking popups
+    assert 'onclick="openRecordExpress()"' in (static / "js" / "records.js").read_text(encoding="utf-8")
+    assert '<script src="js/records_express.js"></script>' in (static / "index.html").read_text(encoding="utf-8")

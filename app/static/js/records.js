@@ -270,6 +270,9 @@ function _recOpenModal() {
       `<input id="rec-filter" value="${_escHtml(_recFilter)}" placeholder="filter: name, cell text, entity, p12…" ` +
         `style="width:200px;font-size:11px;background:#0a1128;color:#ddd;border:1px solid #2a4a8e;border-radius:3px;padding:3px 6px;" ` +
         `oninput="clearTimeout(window._recFilterT); window._recFilterT = setTimeout(() => _recSetFilter(this.value), 250)">` +
+      (d.record_authority ? '<button class="nav-btn" id="rec-express-btn" data-needs="edit" onclick="openRecordExpress()" ' +
+        'style="background:#991b1b;border-color:#ef4444;color:#fff;font-weight:600;" ' +
+        'title="Decide the open records one after the other in a full-screen window: the record on the left, its top candidates on the right (same / successor on the candidate; new / pass / undo last on the left)">⚡ Express mode</button>' : '') +
       (d.record_source === 'dataset' ? '' :
       '<button class="nav-btn" onclick="runRecordSweep({dryRun:true})" title="Report what a full sweep would change, without writing">🔍 Dry run</button>' +
       '<button class="nav-btn" data-needs="edit" onclick="_recResweepAll()" title="Renumber every record through the whole volume (locked ids kept)">⟳ Resweep all</button>') +
@@ -1265,6 +1268,7 @@ async function runExtractRecords(sorted, {dryRun = false} = {}) {
     const nHas = plan.n_has_schema ?? plan.n_skipped;
     const planTxt = `${plan.n_planned} record(s) to extract with "${schema}" (${base.model})` +
       (nHas ? `, ${nHas} already have it` + (base.overwrite ? '' : ' (left out; tick "replace existing" to run them again)') : '') +
+      (plan.n_waiting ? `, ${plan.n_waiting} wait in an overnight job of this schema (left out: apply that job first)` : '') +
       ` · ${plan.items.reduce((a, i) => a + i.n_images, 0)} image(s), ${plan.items.filter(i => i.has_text).length} with attached text` +
       ((plan.fields || []).length ? ` · writes the fields: ${plan.fields.join(', ')}` : '');
     // Two schemas cannot write the same field: the run does not start.

@@ -659,6 +659,41 @@ def undo_auto(data: dict, project: str, auto: list, human: list = ()) -> dict:
     return {"counts": c, "undone": undone, "kept_linked": kept}
 
 
+def undo_one(data: dict, project: str, mark: dict) -> dict:
+    """Take back ONE record's decision in an authority, in place. `mark` is
+    the record's mark as it sits on the head fragment: {stem, idx, id,
+    outcome, group_id, edge}. What the decision wrote is removed: the slice
+    (same), the entity it made (new, successor), the succession edge
+    (successor), and the names this source added to an entity that is left
+    without a slice of this source. An entity the decision made is only
+    removed while nothing else rests on it: when it has since been linked to
+    another entity, or holds a slice of another record, NOTHING is changed
+    and `refused` says why. Ids of removed entities are never given out
+    again. Returns {"refused": str | None, "counts", "edge": the removed edge}."""
+    eid = mark.get("id")
+    minted = mark.get("outcome") in ("new", "successor")
+    edges = data.get("edges") or []
+    own = None
+    if mark.get("outcome") == "successor":
+        ed = mark.get("edge") or {}
+        own = next((i for i, e in enumerate(edges)
+                    if e.get("to") == eid and e.get("from") == ed.get("from")
+                    and e.get("type") == ed.get("type") and e.get("source") == project), None)
+    if minted:
+        if any(eid in (e.get("from"), e.get("to")) for i, e in enumerate(edges) if i != own):
+            return {"refused": f"{eid} has since been linked to another entity", "counts": {}, "edge": None}
+        ent = next((e for e in data.get("entities") or [] if e.get("id") == eid), None)
+        for sl in (ent or {}).get("slices") or []:
+            prov = sl.get("provenance") or {}
+            if not (sl.get("source") == project and prov.get("stem") == mark.get("stem")
+                    and prov.get("group_id") == mark.get("group_id")):
+                return {"refused": f"{eid} holds a listing of another record ({sl.get('source')} {sl.get('as_of')})",
+                        "counts": {}, "edge": None}
+    edge = edges.pop(own) if own is not None else None
+    res = undo_auto(data, project, [mark], ())
+    return {"refused": None, "counts": res["counts"], "edge": edge}
+
+
 def summary(authority) -> dict | None:
     if not isinstance(authority, dict) or not authority.get("id"):
         return None

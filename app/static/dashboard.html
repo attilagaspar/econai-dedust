@@ -1444,6 +1444,7 @@ async function renderEntityGroups() {
         <span class="auth-name">🏛 ${escHtml(g.authority || g.file)}</span>
         <span class="auth-meta">${g.error ? `<span style="color:#f87171;">${escHtml(g.error)}</span>` : `${g.n_entities ?? '?'} entities${g.n_edges ? ` · ${g.n_edges} edges` : ''}${(g.slices_present || []).length ? ` · ${g.slices_present.join(', ')}` : ''} · ${n} project${n === 1 ? '' : 's'}`}</span>
         <a class="auth-open" href="/static/entities.html?authority=${encodeURIComponent(g.file)}" target="_blank" onclick="event.stopPropagation()" title="One row per entity, one column per linked year; click an observation to open it in the editor">Open browser ↗</a>
+        <a class="auth-open" href="/static/authority_job.html?authority=${encodeURIComponent(g.file)}" target="_blank" onclick="event.stopPropagation()" title="One extraction with a schema over the records of every linked project: one run, live or overnight; records that already have the answer are left out">🧩 Record job ↗</a>
       </div>
       ${!open ? '' : (linked || '<div class="auth-empty">no project resolves against this authority yet — set the record authority in ⚙ Batch → 🏛 Records: resolve of a project</div>')}
     </div>`;
