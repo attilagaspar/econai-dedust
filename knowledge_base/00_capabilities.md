@@ -527,8 +527,17 @@ only ever written by a person.
   back"), **↶ undo last** (any number of steps back). Right, scrollable:
   the first crop of the top five candidates at full width, with score,
   entity link, nearest listing and facts; moving the mouse over one shows
-  **= same** and **→ successor** on its crop (successor is stored with
-  the plain `successor` edge type). A click shows the next record at
+  **= same** and **→ successor** on its crop. A record may follow
+  several entities (a merger), so **→ successor** does not store: it marks
+  that candidate as an origin firm (magenta frame, "origin firm" tag) and
+  the record stays; a second click on it takes the mark off. While any is
+  marked, red text beside "undo last" says to finish marking and click
+  pass, **pass ▶** stores the record as ONE new entity with a plain
+  `successor` edge from every marked entity
+  (`POST …/records/resolve` with `entity_ids`; the mark keeps them under
+  `edges`) and goes on, and new / same / undo last wait; with no mark left
+  the record is back where it started. A click on new, same or the
+  finishing pass shows the next record at
   once: the writes go out one after the other in the background ("saving
   N…" in the header; a click that could not be stored is named in red and
   the record stays open), the candidates of the next records are fetched
@@ -541,7 +550,7 @@ only ever written by a person.
   record). **Undo is real**: `POST …/records/undo-decision`
   (`record_resolve.undo_one`) removes the mark and what the decision
   wrote in the authority file: the slice and the added name (same), the
-  minted entity (new), the entity and its edge (successor); removed ids
+  minted entity (new), the entity and its edge or edges (successor); removed ids
   are not reused; refused with nothing changed (409) when the minted
   entity has since been linked or holds another record's listing, and
   while a batch runs on the authority. (`clear` in the candidates panel

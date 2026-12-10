@@ -11421,6 +11421,7 @@ class ResolveRecordRequest(BaseModel):
     gid:       int
     outcome:   str                          # same | new | successor | clear
     entity_id: Optional[str] = None         # same: the entity; successor: the predecessor
+    entity_ids: Optional[list[str]] = None  # successor of several entities: all the predecessors
     edge_type: Optional[str] = None         # successor: rename | merger | split | legal_form | successor
     note:      Optional[str] = None
     source:    str = "human"                # human | auto
@@ -11429,9 +11430,11 @@ class ResolveRecordRequest(BaseModel):
 
 def _apply_resolution(name: str, rec: dict, by_stem: dict, ann: Path, fname: str,
                       source_year, gid: int, outcome: str, entity_id, edge_type, note,
-                      source: str, score) -> dict:
+                      source: str, score, entity_ids=None) -> dict:
     """Write one resolution: the authority file (slice / mint / edge) and the
-    head fragment's `authority` mark. Returns what was written."""
+    head fragment's `authority` mark. Returns what was written. A successor
+    may follow several entities (`entity_ids`): one entity is made, with one
+    edge from each predecessor."""
     from app import record_resolve as _rr
     head = rec["fragments"][0]
     jf = ann / f"{head['stem']}.json"
@@ -11454,6 +11457,7 @@ def _apply_resolution(name: str, rec: dict, by_stem: dict, ann: Path, fname: str
     types = (_authority_meta(fname).get("entity_types") or [])
     etype = types[0] if len(types) == 1 else None
     edge = None
+    edges_made = []
     if outcome == "same":
         if not entity_id or entity_id not in index["by_id"]:
             raise HTTPException(status_code=400, detail="same: entity_id must name an existing entity")
@@ -11485,9 +11489,14 @@ def _apply_resolution(name: str, rec: dict, by_stem: dict, ann: Path, fname: str
         ent = _auth_file_update(fname, _do)
         _auth_session_note_slice(fname, ent, sl, ent.pop("_added_aliases", []))
     elif outcome in ("new", "successor"):
+        preds = []
         if outcome == "successor":
-            if not entity_id or entity_id not in index["by_id"]:
-                raise HTTPException(status_code=400, detail="successor: entity_id must name the predecessor")
+            for p in (list(entity_ids) if entity_ids else [entity_id]):
+                if not p or p not in index["by_id"]:
+                    raise HTTPException(status_code=400, detail="successor: entity_id must name the predecessor"
+                                        if not entity_ids else f"successor: {p!r} is not an entity of this authority")
+                if p not in preds:
+                    preds.append(p)
             if edge_type not in AUTH_EDGE_TYPES or edge_type == "duplicate_of":
                 raise HTTPException(status_code=400, detail=f"successor: edge_type must be one of "
                                                             f"{[t for t in AUTH_EDGE_TYPES if t != 'duplicate_of']}")
@@ -11507,30 +11516,33 @@ def _apply_resolution(name: str, rec: dict, by_stem: dict, ann: Path, fname: str
             if etype:
                 ent["type"] = etype
             data.setdefault("entities", []).append(ent)
-            ed = None
-            if outcome == "successor":
-                ed = {"from": entity_id, "to": ent["id"], "type": edge_type, "as_of": source_year,
+            made = []
+            for p in preds:
+                ed = {"from": p, "to": ent["id"], "type": edge_type, "as_of": source_year,
                       "source": name, "note": note, "ts": ts}
                 data.setdefault("edges", []).append(ed)
-            return ent, ed
-        ent, edge = _auth_file_update(fname, _do)
+                made.append(ed)
+            return ent, made
+        ent, edges_made = _auth_file_update(fname, _do)
+        edge = edges_made[0] if edges_made else None
     else:
         raise HTTPException(status_code=400, detail="outcome must be same | new | successor | clear")
 
-    m = _rr.mark(ent, outcome, source, score, fname, gid, ts, edge)
+    m = _rr.mark(ent, outcome, source, score, fname, gid, ts, edge, edges_made)
     if source == "human" and _identity.stamp():
         m["by"] = _identity.stamp()                # who decided this record
     if not _merge_shape_fields(jf, head["idx"], {"authority": m}):
         raise HTTPException(status_code=500, detail="could not write the head fragment")
     return {"gid": gid, "outcome": outcome, "entity": {"id": ent.get("id"), "name": ent.get("name")},
-            "edge": edge, "mark": m}
+            "edge": edge, "edges": edges_made, "mark": m}
 
 
 @app.post("/api/project/{name}/records/resolve")
 def api_resolve_record(name: str, body: ResolveRecordRequest):
     """One record, one decision (13 §2.2): same → slice (+ printed-name
     alias) on the entity; new → mint; successor → mint + typed edge from
-    the predecessor; clear → drop the mark. The head fragment's `authority`
+    the predecessor (from each of `entity_ids` when the record follows
+    several entities); clear → drop the mark. The head fragment's `authority`
     records the decision with `outcome` and `source` (human | auto)."""
     if body.outcome not in ("same", "new", "successor", "clear"):
         raise HTTPException(status_code=400, detail="outcome must be same | new | successor | clear")
@@ -11539,8 +11551,11 @@ def api_resolve_record(name: str, body: ResolveRecordRequest):
     rec = coll["records"].get(body.gid)
     if not rec:
         raise HTTPException(status_code=404, detail=f"Record {body.gid} not found")
+    if body.entity_ids is not None and (body.outcome != "successor" or not body.entity_ids):
+        raise HTTPException(status_code=400, detail="entity_ids: one or more predecessors, with outcome successor only")
     return _apply_resolution(name, rec, by_stem, ann, fname, sy, body.gid, body.outcome,
-                             body.entity_id, body.edge_type, body.note, body.source, body.score)
+                             body.entity_id, body.edge_type, body.note, body.source, body.score,
+                             entity_ids=body.entity_ids)
 
 
 class UndoDecisionRequest(BaseModel):
@@ -11552,7 +11567,7 @@ def api_undo_record_decision(name: str, body: UndoDecisionRequest):
     """Take back the decision on ONE record, with what it wrote
     (`record_resolve.undo_one`): the mark leaves the head fragment; in the
     authority file the slice goes (same), or the entity the decision made
-    and its succession edge (new, successor). Unlike `clear`, which only
+    and its succession edge or edges (new, successor). Unlike `clear`, which only
     drops the mark. Refused (409, nothing changed) when the entity the
     decision made has since been linked to another one or holds a listing
     of another record, and while a batch is running on the authority."""
@@ -11576,7 +11591,7 @@ def api_undo_record_decision(name: str, body: UndoDecisionRequest):
     if a.get("file") != fname:
         raise HTTPException(status_code=409, detail=f"The decision on record {body.gid} points into {a.get('file')}, not {fname}")
     mark = {"stem": head["stem"], "idx": head["idx"], "id": a["id"], "outcome": a.get("outcome"),
-            "group_id": a["record"].get("group_id"), "edge": a.get("edge")}
+            "group_id": a["record"].get("group_id"), "edge": a.get("edge"), "edges": a.get("edges")}
 
     def _do(data):
         res = _rr.undo_one(data, name, mark)
@@ -11595,7 +11610,7 @@ def api_undo_record_decision(name: str, body: UndoDecisionRequest):
             sh.pop("authority", None)
             _write_json(jf, data)
     return {"gid": body.gid, "outcome": a.get("outcome"), "entity": {"id": a.get("id"), "name": a.get("name")},
-            "counts": res["counts"], "edge": res["edge"]}
+            "counts": res["counts"], "edge": res["edge"], "edges": res["edges"]}
 
 
 class ResolveRecordsBatch(BaseModel):

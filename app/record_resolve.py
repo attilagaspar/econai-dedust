@@ -570,14 +570,18 @@ def entity_attrs(ident: dict) -> dict:
 
 
 def mark(entity: dict | None, outcome: str, source: str, score, file: str, gid, ts: str,
-         edge: dict | None = None) -> dict:
-    """What the head fragment stores under `authority`."""
+         edge: dict | None = None, edges: list | None = None) -> dict:
+    """What the head fragment stores under `authority`. `edge` is the
+    succession edge the decision wrote; a successor of several entities also
+    keeps them all under `edges` (`edge` is then the first)."""
     m = {"id": (entity or {}).get("id"), "name": (entity or {}).get("name"),
          "type": (entity or {}).get("type"), "source": source,
          "score": score, "ts": ts, "file": file,
          "outcome": outcome, "record": {"group_id": gid}}
     if edge:
         m["edge"] = {k: edge.get(k) for k in ("from", "to", "type")}
+    if edges and len(edges) > 1:
+        m["edges"] = [{k: e.get(k) for k in ("from", "to", "type")} for e in edges]
     return m
 
 
@@ -662,39 +666,47 @@ def undo_auto(data: dict, project: str, auto: list, human: list = ()) -> dict:
 def undo_one(data: dict, project: str, mark: dict) -> dict:
     """Take back ONE record's decision in an authority, in place. `mark` is
     the record's mark as it sits on the head fragment: {stem, idx, id,
-    outcome, group_id, edge}. What the decision wrote is removed: the slice
-    (same), the entity it made (new, successor), the succession edge
-    (successor), and the names this source added to an entity that is left
+    outcome, group_id, edge, edges}. What the decision wrote is removed: the
+    slice (same), the entity it made (new, successor), the succession edge
+    (successor; all of them when the record follows several entities, the
+    mark's `edges`), and the names this source added to an entity that is left
     without a slice of this source. An entity the decision made is only
     removed while nothing else rests on it: when it has since been linked to
     another entity, or holds a slice of another record, NOTHING is changed
     and `refused` says why. Ids of removed entities are never given out
-    again. Returns {"refused": str | None, "counts", "edge": the removed edge}."""
+    again. Returns {"refused": str | None, "counts", "edge": the removed edge
+    (the first), "edges": all the removed edges}."""
     eid = mark.get("id")
     minted = mark.get("outcome") in ("new", "successor")
     edges = data.get("edges") or []
-    own = None
+    own = []
     if mark.get("outcome") == "successor":
-        ed = mark.get("edge") or {}
-        own = next((i for i, e in enumerate(edges)
-                    if e.get("to") == eid and e.get("from") == ed.get("from")
-                    and e.get("type") == ed.get("type") and e.get("source") == project), None)
+        wrote = [e for e in (mark.get("edges") or [mark.get("edge")]) if isinstance(e, dict)]
+        for ed in wrote:
+            i = next((i for i, e in enumerate(edges)
+                      if i not in own and e.get("to") == eid and e.get("from") == ed.get("from")
+                      and e.get("type") == ed.get("type") and e.get("source") == project), None)
+            if i is not None:
+                own.append(i)
     if minted:
-        if any(eid in (e.get("from"), e.get("to")) for i, e in enumerate(edges) if i != own):
-            return {"refused": f"{eid} has since been linked to another entity", "counts": {}, "edge": None}
+        if any(eid in (e.get("from"), e.get("to")) for i, e in enumerate(edges) if i not in own):
+            return {"refused": f"{eid} has since been linked to another entity", "counts": {}, "edge": None, "edges": []}
         ent = next((e for e in data.get("entities") or [] if e.get("id") == eid), None)
         for sl in (ent or {}).get("slices") or []:
             prov = sl.get("provenance") or {}
             if not (sl.get("source") == project and prov.get("stem") == mark.get("stem")
                     and prov.get("group_id") == mark.get("group_id")):
                 return {"refused": f"{eid} holds a listing of another record ({sl.get('source')} {sl.get('as_of')})",
-                        "counts": {}, "edge": None}
-    edge = edges.pop(own) if own is not None else None
+                        "counts": {}, "edge": None, "edges": []}
+    removed = [edges[i] for i in own]
+    for i in sorted(own, reverse=True):
+        edges.pop(i)
     res = undo_auto(data, project, [mark], ())
-    return {"refused": None, "counts": res["counts"], "edge": edge}
+    return {"refused": None, "counts": res["counts"], "edge": removed[0] if removed else None, "edges": removed}
 
 
 def summary(authority) -> dict | None:
     if not isinstance(authority, dict) or not authority.get("id"):
         return None
-    return {k: authority.get(k) for k in ("id", "name", "source", "score", "ts", "file", "outcome", "edge")}
+    return {k: authority.get(k) for k in ("id", "name", "source", "score", "ts", "file", "outcome", "edge")
+            + (("edges",) if authority.get("edges") else ())}

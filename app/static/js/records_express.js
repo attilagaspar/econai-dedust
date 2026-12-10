@@ -2,8 +2,15 @@
 // A full-screen window over the record browser. Left: the first crop of the
 // record to decide, with three buttons (new / pass / undo last). Right: the
 // first crop of its top candidates, one under the other; hovering one shows
-// two buttons on it (same / successor). A click stores the decision and the
-// next record comes up at once.
+// two buttons on it (same / successor). A click on new or same stores the
+// decision and the next record comes up at once.
+//
+// Successor marks instead of storing: the record may follow several entities
+// (a merger), so a click on "successor" marks that candidate as an origin
+// firm and the record stays; a second click on it takes the mark off. While
+// any is marked, "pass" stores the record as one new entity that follows all
+// the marked ones, and new / same / undo wait. With no mark left, the record
+// is back where it started.
 //
 // Why it is fast: the next record is shown before the server has answered
 // (the writes go out one after the other in the background), the candidates
@@ -61,6 +68,11 @@ function _rxpStyle() {
     '#rec-express .rxp-over-row{position:sticky;top:60px;display:flex;justify-content:flex-end;gap:14px;padding:8px 10px;}' +
     '#rec-express .rxp-over .rxp-btn{pointer-events:auto;font-size:17px;padding:12px 26px;box-shadow:0 4px 18px rgba(0,0,0,.75);opacity:.88;}' +
     '#rec-express .rxp-over .rxp-btn:hover{opacity:1;}' +
+    '#rec-express .rxp-cand.rxp-origin{border-color:#e879f9 !important;box-shadow:0 0 0 2px #e879f9;}' +
+    '#rec-express .rxp-obadge{display:none;color:#f5d0fe;background:#3b1147;border:1px solid #e879f9;border-radius:4px;padding:0 7px;font-weight:600;white-space:nowrap;}' +
+    '#rec-express .rxp-origin .rxp-obadge{display:inline-block;}' +
+    '#rec-express.rxp-marking .rxp-same{display:none;}' +
+    '#rec-express .rxp-hint{color:#f87171;font-weight:600;font-size:13px;}' +
     '#rec-express .rxp-nocrop{padding:22px 10px;color:#8a94a6;background:#0d1b35;border:1px dashed #2a4a8e;border-radius:2px;}';
   document.head.appendChild(st);
 }
@@ -77,7 +89,7 @@ function openRecordExpress(opts = {}) {
   document.getElementById('rec-express')?.remove();
   _rxpStyle();
   _rxp = {queue, i: 0, hist: [], cand: {}, chain: Promise.resolve(), pending: 0, busy: false,
-          passedEarlier: open.length - queue.length, extra: {}};
+          passedEarlier: open.length - queue.length, extra: {}, origins: [], markAt: {}};
   const m = document.createElement('div');
   m.id = 'rec-express';
   m.innerHTML =
@@ -114,7 +126,34 @@ function _rxpStatus() {
     (failed.length ? `<span style="color:#f87171;" title="${_escHtml(failed.map(h => `record ${h.r.id}: ${h.failed}`).join('\n'))}">⚠ ${failed.length} not stored (still open)</span> ` : '') +
     (x.busy ? '<span style="color:#fbbf24;">working…</span>' : (x.pending ? `<span style="color:#8a94a6;">saving ${x.pending}…</span>` : '<span style="color:#4b5a78;">all saved</span>'));
   const u = document.getElementById('rxp-undo');
-  if (u) u.disabled = x.busy || !x.hist.length;
+  if (u) u.disabled = x.busy || !x.hist.length || x.origins.length > 0;
+}
+
+// Show which candidates are marked as origin firms of the record on screen,
+// and what the buttons do meanwhile. Changes the page in place: the crops are
+// not drawn again, so nothing jumps under the mouse.
+function _rxpMarkDraw() {
+  const x = _rxp;
+  if (!x) return;
+  const on = x.origins.length > 0;
+  document.getElementById('rec-express')?.classList.toggle('rxp-marking', on);
+  document.querySelectorAll('#rxp-right .rxp-cand').forEach((el, i) => {
+    const m = x.origins.includes(i);
+    el.classList.toggle('rxp-origin', m);
+    const b = el.querySelector('.rxp-succ');
+    if (b) b.textContent = m ? '✓ origin firm' : '→ successor';
+  });
+  const hint = document.getElementById('rxp-hint');
+  if (hint) hint.textContent = on ? 'finish marking all origin firms then click pass' : '';
+  const nb = document.getElementById('rxp-new'), pb = document.getElementById('rxp-pass');
+  if (nb) nb.disabled = on;
+  if (pb) {
+    pb.classList.toggle('rxp-succ', on);
+    pb.title = on
+      ? `Store this record as a NEW entity that follows the ${x.origins.length} marked origin firm${x.origins.length === 1 ? '' : 's'}, go to the next`
+      : 'Decide later, outside express mode: the record stays open, go to the next';
+  }
+  _rxpStatus();
 }
 
 // Ask for the candidates of the records from position i on: at once when
@@ -155,7 +194,8 @@ function _rxpBar() {
   return '<div class="rxp-bar">' +
     '<button class="rxp-btn rxp-new" id="rxp-new" data-needs="edit" onclick="_rxpDecide(\'new\')" title="None of the candidates: store this record as a NEW entity, go to the next">＋ new</button>' +
     '<button class="rxp-btn" id="rxp-pass" onclick="_rxpDecide(\'pass\')" title="Decide later, outside express mode: the record stays open, go to the next">pass ▶</button>' +
-    '<button class="rxp-btn" id="rxp-undo" data-needs="edit" onclick="_rxpUndo()" title="Take back the last click (what it stored is removed) and show that record again">↶ undo last</button>' +
+    '<button class="rxp-btn" id="rxp-undo" data-needs="edit" onclick="_rxpUndo()" title="Take back the last stored decision (what it stored is removed) and show that record again">↶ undo last</button>' +
+    '<span class="rxp-hint" id="rxp-hint"></span>' +
     '</div>';
 }
 
@@ -164,6 +204,8 @@ function _rxpRender() {
   const left = document.getElementById('rxp-left'), right = document.getElementById('rxp-right');
   if (!x || !left || !right) return;
   const r = x.queue[x.i];
+  x.origins = []; x.markAt = {};                          // marks belong to the record on screen
+  document.getElementById('rec-express')?.classList.remove('rxp-marking');
   if (!r) {                                               // through the list
     const nPass = x.hist.filter(h => h.kind === 'pass').length;
     const nFail = x.hist.filter(h => h.failed).length;
@@ -254,6 +296,7 @@ function _rxpDrawCands(r, c) {
         `<span style="color:#8a94a6;white-space:nowrap;">${ls.as_of ?? ''} ${_escHtml(ls.source || '')}${k.n_slices > 1 ? ` (${k.n_slices} listings)` : ''}</span>` +
         `<span style="color:#8a94a6;">${_escHtml(facts)}${flagsTxt}</span>` +
         (isSug ? `<span style="color:#c4b5fd;white-space:nowrap;">🤖 suggested: ${_escHtml(sug.verdict || '')}</span>` : '') +
+        `<span class="rxp-obadge">origin firm</span>` +
       `</div>` +
       `<div class="rxp-crop">` +
         (hasCrop
@@ -261,14 +304,17 @@ function _rxpDrawCands(r, c) {
           : `<div class="rxp-nocrop">no crop for this entity${(k.aliases || []).length ? ' · also known as: ' + _escHtml(k.aliases.join(' · ')) : ''}</div>`) +
         `<div class="rxp-over"><div class="rxp-over-row">` +
           `<button class="rxp-btn rxp-same" data-needs="edit" onclick="_rxpDecide('same', ${i})" title="This record IS this entity: store it, go to the next">= same</button>` +
-          `<button class="rxp-btn rxp-succ" data-needs="edit" onclick="_rxpDecide('successor', ${i})" title="This record is a NEW entity that follows this one: store both, go to the next. The link is stored as a plain “successor”; set a closer kind (rename, merger, split) in the entity browser if you need it">→ successor</button>` +
+          `<button class="rxp-btn rxp-succ" data-needs="edit" onclick="_rxpDecide('successor', ${i})" title="This record is a NEW entity that follows this one. The click marks this candidate as an origin firm; mark every origin firm (a second click takes a mark off), then “pass ▶” stores the record with all of them. The links are stored as plain “successor”; set a closer kind (rename, merger, split) in the entity browser if you need it">→ successor</button>` +
         `</div></div>` +
       `</div></div>`;
   });
   right.innerHTML = html;
+  _rxpMarkDraw();
 }
 
 // One click: remember it, show the next record at once, store in the background.
+// A click on "successor" only marks (or unmarks) an origin firm; "pass" then
+// stores the record as the successor of every marked one.
 function _rxpDecide(kind, ci) {
   const x = _rxp;
   if (!x || x.busy) return;
@@ -276,9 +322,25 @@ function _rxpDecide(kind, ci) {
   if (!r) return;
   // a second click of a double click lands on the NEXT record's button: ignore it
   if (Date.now() - (x.shownAt || 0) < 350) return;
-  const k = ci != null ? (x.extra[r.id] || [])[ci] : null;
+  const cands = x.extra[r.id] || [];
+  const k = ci != null ? cands[ci] : null;
   if ((kind === 'same' || kind === 'successor') && !k) return;
-  const h = {r, kind, entityId: k ? k.id : null, done: false, failed: null};
+  if (kind === 'successor') {
+    if (Date.now() - (x.markAt[ci] || 0) < 350) return;   // a double click is one mark, not mark + unmark
+    x.markAt[ci] = Date.now();
+    const at = x.origins.indexOf(ci);
+    if (at >= 0) x.origins.splice(at, 1); else x.origins.push(ci);
+    _rxpMarkDraw();
+    return;
+  }
+  let ids = null;
+  if (x.origins.length) {                                 // origin firms are marked: only "pass" finishes
+    if (kind !== 'pass') return;
+    ids = x.origins.map(i => (cands[i] || {}).id).filter(Boolean);
+    if (!ids.length) return;
+    kind = 'successor';
+  }
+  const h = {r, kind, entityId: ids ? ids[0] : (k ? k.id : null), entityIds: ids, done: false, failed: null};
   x.hist.push(h);
   if (kind === 'pass') {
     const list = _rxpPassed(), key = _rxpHeadKey(r);
@@ -296,6 +358,7 @@ async function _rxpStore(x, h) {
     const r = await fetch(`${API}/api/project/${encodeURIComponent(_recCtx.project)}/records/resolve`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({gid: h.r.id, outcome: h.kind, entity_id: h.entityId,
+                            entity_ids: h.kind === 'successor' ? h.entityIds : null,
                             edge_type: h.kind === 'successor' ? 'successor' : null, source: 'human'})});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);

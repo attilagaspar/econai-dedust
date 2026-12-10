@@ -713,6 +713,57 @@ def test_undo_one_leaves_an_entity_that_holds_another_records_listing():
     assert res["refused"] is None and [s["source"] for s in data["entities"][0]["slices"]] == ["p82"]
 
 
+def test_a_successor_of_several_entities_is_one_entity_with_an_edge_from_each(client, project, auth_dir):
+    url = f"/api/project/{project}/records/resolve"
+    # entity_ids belongs to successor only, and every id must exist
+    assert client.post(url, json={"gid": 3, "outcome": "new", "entity_ids": ["F000001"]}).status_code == 400
+    assert client.post(url, json={"gid": 3, "outcome": "successor", "entity_ids": [], "edge_type": "successor"}).status_code == 400
+    r = client.post(url, json={"gid": 3, "outcome": "successor", "entity_ids": ["F000001", "F00XXXX"], "edge_type": "successor"})
+    assert r.status_code == 400 and "F00XXXX" in r.json()["detail"]
+    assert len(_auth(auth_dir)["entities"]) == 3 and _auth(auth_dir)["edges"] == []
+    # two origin firms (one named twice): one new entity, two edges, both on the mark
+    r = client.post(url, json={"gid": 3, "outcome": "successor", "entity_id": "F000001",
+                               "entity_ids": ["F000001", "F000003", "F000001"], "edge_type": "successor"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["entity"]["id"] == "F000004" and [e["from"] for e in d["edges"]] == ["F000001", "F000003"]
+    auth = _auth(auth_dir)
+    assert [(e["from"], e["to"], e["type"]) for e in auth["edges"]] == [("F000001", "F000004", "successor"),
+                                                                       ("F000003", "F000004", "successor")]
+    m = _head(project, 2)["authority"]
+    assert m["outcome"] == "successor" and m["edge"]["from"] == "F000001"
+    assert [e["from"] for e in m["edges"]] == ["F000001", "F000003"]
+    # taken back as one decision: the entity and both edges go
+    r = _undo(client, project, 3)
+    assert r.status_code == 200 and [e["from"] for e in r.json()["edges"]] == ["F000001", "F000003"]
+    auth = _auth(auth_dir)
+    assert auth["edges"] == [] and [x["id"] for x in auth["entities"]] == ["F000001", "F000002", "F000003"]
+    assert "authority" not in _head(project, 2)
+    # one origin firm given as a list behaves as before: no `edges` on the mark
+    client.post(url, json={"gid": 3, "outcome": "successor", "entity_ids": ["F000002"], "edge_type": "successor"})
+    m = _head(project, 2)["authority"]
+    assert m["edge"]["from"] == "F000002" and "edges" not in m and len(_auth(auth_dir)["edges"]) == 1
+
+
+def test_undo_one_of_a_several_origin_successor_is_refused_when_another_link_rests_on_it():
+    def ed(a, b, src="p82"):
+        return {"from": a, "to": b, "type": "successor", "source": src}
+    data = {"entities": [{"id": i, "name": i, "aliases": [], "slices": []} for i in ("F1", "F2", "F3")] +
+                        [{"id": "F4", "name": "X", "aliases": [], "slices": [
+                            {"as_of": 1882, "source": "p82", "provenance": {"project": "p82", "stem": "p1", "group_id": 3}}]}],
+            "edges": [ed("F1", "F4"), ed("F2", "F4"), ed("F4", "F3", "p87")]}
+    mark = {"stem": "p1", "idx": 0, "id": "F4", "outcome": "successor", "group_id": 3,
+            "edge": {"from": "F1", "to": "F4", "type": "successor"},
+            "edges": [{"from": "F1", "to": "F4", "type": "successor"}, {"from": "F2", "to": "F4", "type": "successor"}]}
+    snap = json.loads(json.dumps(data))
+    res = rr.undo_one(data, "p82", mark)
+    assert res["refused"] and "linked" in res["refused"] and data == snap
+    data["edges"].pop()                                            # the later link is gone: now it can be taken back
+    res = rr.undo_one(data, "p82", mark)
+    assert res["refused"] is None and data["edges"] == [] and len(res["edges"]) == 2
+    assert [e["id"] for e in data["entities"]] == ["F1", "F2", "F3"]
+
+
 def test_candidates_for_several_records_in_one_call(client, project):
     r = client.get(f"/api/project/{project}/records/candidates-many?gids=1,2,99&k=5")
     assert r.status_code == 200, r.text
@@ -731,6 +782,8 @@ def test_express_mode_is_wired_into_the_record_browser():
     js = (static / "js" / "records_express.js").read_text(encoding="utf-8")
     assert "function openRecordExpress" in js and "/records/undo-decision" in js and "/records/candidates-many" in js
     assert "confirm(" not in js                                    # no blocking popups
+    # successor marks origin firms; "pass" stores the record with all of them
+    assert "entity_ids:" in js and "finish marking all origin firms then click pass" in js
     assert 'onclick="openRecordExpress()"' in (static / "js" / "records.js").read_text(encoding="utf-8")
     assert '<script src="js/records_express.js"></script>' in (static / "index.html").read_text(encoding="utf-8")
 

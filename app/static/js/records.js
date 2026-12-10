@@ -848,7 +848,7 @@ function _recAuthChip(r) {
     return _recSugChip(r) + `<button class="nav-btn" onclick="_recCandidates(${r.id})" title="Find entity candidates for this record">🏛 resolve…</button>`;
   }
   const tone = a.outcome === 'new' ? '#fbbf24' : (a.outcome === 'successor' ? '#f0abfc' : '#86efac');
-  const what = a.outcome === 'new' ? 'new entity' : (a.outcome === 'successor' ? `successor (${a.edge?.type || ''} of ${a.edge?.from || ''})` : 'same entity');
+  const what = a.outcome === 'new' ? 'new entity' : (a.outcome === 'successor' ? `successor (${a.edge?.type || ''} of ${(a.edges || [a.edge || {}]).map(e => e.from || '').join(', ')})` : 'same entity');
   return `<span class="rs-clk" onclick="_recCandidates(${r.id})" style="color:${tone};cursor:pointer;white-space:nowrap;" ` +
     `title="${_escHtml(`${what} · ${a.source}${a.score != null ? ' · score ' + a.score : ''} · ${a.ts || ''} · click to review`)}">` +
     `🏛 ${_recEntityLink(a.id, a.name, tone)}${a.source === 'human' ? ' ✎' : ''}</span>`;
