@@ -12101,20 +12101,88 @@ def api_entity_table(authority: str = Query(...), q: Optional[str] = Query(None)
             "editor": "/static/index.html"}
 
 
+def _record_job_projects() -> list:
+    """Every project a record job can run on: it has a record label (its
+    records are the chains of that label's boxes; a project whose records
+    are the rows of dataset declarations holds no record JSON). Light: one
+    settings file per project, no page is read. By year, then name."""
+    from app import records as _records
+    out = []
+    if PROJECTS_ROOT.exists():
+        for pdir in sorted(PROJECTS_ROOT.iterdir()):
+            if not pdir.is_dir() or pdir.name.startswith(".") or pdir.name == "_trash":
+                continue
+            try:
+                cfg = load_config(pdir.name)
+            except Exception:
+                continue
+            label = _records.record_label_for(cfg)
+            if not label or label not in (cfg.get("labels") or []) or _record_datasets_for(cfg):
+                continue
+            out.append({"name": pdir.name, "source_year": cfg.get("source_year"),
+                        "record_authority": cfg.get("record_authority") or None, "record_label": label})
+    out.sort(key=lambda p: (not isinstance(p["source_year"], int), p["source_year"] if isinstance(p["source_year"], int) else 0,
+                            p["name"]))
+    return out
+
+
+@app.get("/api/records/job-projects")
+def api_record_job_projects():
+    """The projects a record job can be run on, for the job screen's picker
+    (07 P9 item 12): every project with a record label that the caller may
+    view, with its source year, the authority its records resolve against
+    (none: the project stands alone) and whether the caller may run jobs
+    there (`may_manage`). `authorities` names the authority files met.
+    Nothing is counted, so the list answers at once; `hidden` counts the
+    projects the caller may not view."""
+    u = _identity.current()
+    projects, hidden, auths = [], 0, {}
+    for p in _record_job_projects():
+        if not (u.get("admin") or _identity.may(u, p["name"], "view")):
+            hidden += 1
+            continue
+        p["may_manage"] = bool(u.get("admin") or _identity.may(u, p["name"], "manage"))
+        projects.append(p)
+        f = p["record_authority"]
+        if f and f not in auths:
+            try:
+                meta = _authority_meta(f) if (AUTHORITIES_DIR / f).is_file() else None
+            except Exception:
+                meta = None
+            auths[f] = {"authority": (meta or {}).get("authority") or f, "n_entities": (meta or {}).get("n_entities"),
+                        "missing": meta is None}
+    return {"projects": projects, "authorities": auths, "hidden": hidden}
+
+
 @app.get("/api/entities/extract-jobs")
-def api_entity_extract_jobs(authority: str = Query(...), refresh: bool = Query(False)):
-    """The overnight record jobs started over an authority (07 P9 item 10):
-    one entry per job, one part per project job that carries its tag
-    (`authority_job`), newest first. A part is an ordinary overnight job of
-    its project: it is applied, cancelled and removed there. `refresh`
-    re-checks the statuses with the provider. Projects the caller may not
-    view are left out and counted in `hidden_projects`."""
+def api_entity_extract_jobs(authority: Optional[str] = Query(None), refresh: bool = Query(False)):
+    """The overnight record jobs started over several projects (07 P9 items
+    10 and 12): one entry per job, one part per project job that carries
+    its tag (`authority_job`), newest first. With `authority`: the jobs over
+    the projects linked to that authority; without: over any project that
+    can hold records. A part is an ordinary overnight job of its project:
+    it is applied, cancelled and removed there. `refresh` re-checks the
+    statuses with the provider. Projects the caller may not view are left
+    out and counted in `hidden_projects`."""
     from app import entities as _ent
-    if not (AUTHORITIES_DIR / authority).is_file():
+    if authority is not None and not (AUTHORITIES_DIR / authority).is_file():
         raise HTTPException(status_code=404, detail=f"Authority file not found: {authority}")
     u = _identity.current()
     groups, hidden = {}, 0
-    for lp in _ent.columns_for(_linked_projects(authority)):
+    if authority is not None:
+        scope = _ent.columns_for(_linked_projects(authority))
+    else:                                           # every record project that holds a tagged job
+        scope = []
+        for p in _record_job_projects():
+            jf = PROJECTS_ROOT / p["name"] / "intermediate" / "llm_batch_jobs.json"
+            try:
+                tagged = jf.exists() and any(j.get("authority_job") and j.get("kind") == "records"
+                                             for j in json.loads(jf.read_text(encoding="utf-8")).get("jobs", []))
+            except Exception:
+                tagged = False
+            if tagged:
+                scope.append(p)
+    for lp in scope:
         if not (u.get("admin") or _identity.may(u, lp["name"], "view")):
             hidden += 1
             continue
@@ -12126,7 +12194,7 @@ def api_entity_extract_jobs(authority: str = Query(...), refresh: bool = Query(F
             continue
         for j in jobs:
             tag = j.get("authority_job")
-            if not tag or j.get("kind") != "records" or j.get("authority") != authority:
+            if not tag or j.get("kind") != "records" or (authority is not None and j.get("authority") != authority):
                 continue
             g = groups.setdefault(tag, {"id": tag, "schema_name": j.get("schema_name"), "model": j.get("model"),
                                         "submitted": j.get("submitted"), "parts": []})
@@ -12375,7 +12443,8 @@ class ExtractRecordsRequest(BaseModel):
     resolved_only: bool = False                   # only records linked to an entity (a mark on the head)
     schema_from:   Optional[str] = None           # the project the schema is taken from; a project
                                                   # that lacks it gets a copy when the run writes
-    authority_job: Optional[str] = None           # tag on overnight jobs: the parts of one such job
+    authority_job: Optional[str] = None           # tag on overnight jobs: the parts of one job over
+                                                  # several projects (of one authority or picked freely)
 
 
 def _schema_for_extraction(name: str, body: "ExtractRecordsRequest"):
@@ -12534,7 +12603,7 @@ def api_extract_records_submit(name: str, body: ExtractRecordsRequest):
                 "schema_name": body.schema_name, "record_label": label, "project": name,
                 "on_clash": body.on_clash}
     if body.authority_job:
-        # a part of one job over an authority: the Entities side lists the parts together
+        # a part of one job over several projects: the job screen lists the parts together
         job_base["authority_job"] = re.sub(r"[^A-Za-z0-9_.:\-]", "", body.authority_job)[:60]
         job_base["authority"] = load_config(name).get("record_authority")
 

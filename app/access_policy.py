@@ -239,6 +239,7 @@ TABLE: dict = {
     "api_entity_groups":            ("any", None, ""),
     "api_entity_table":             ("any", None, ""),
     "api_entity_extract_jobs":      ("any", None, ""),
+    "api_record_job_projects":      ("any", None, ""),
     "api_schema_catalog":           ("any", None, ""),
     "api_datasets_catalog":         ("any", None, ""),
     "api_trash_list":               ("any", None, ""),

@@ -287,6 +287,32 @@ none built):*
    prerequisite. The natural follow-up is the entity × source-year export
    (13 §4 step E6), which turns the result into one panel.
 
+11. **Accepting model suggestions is slow: about 1.5 s per record**
+   (added 2026-12-10, measured on a 954-record run: 5 records per 7 s,
+   20+ minutes). No model is called; the time is file handling. Each
+   accepted suggestion goes through `_apply_resolution` on its own: the
+   whole authority file (8.6 MB) is read, changed and written back
+   (~0.6 s), and the next record rebuilds the search index because the
+   file changed (~1.2 s, `_load_authority`). The automatic run avoids
+   both with an authority session (file and index in memory, new entities
+   added to the index, written every 60 s). Build: `…/records/accept-suggestions`
+   opens a session for the length of one call, and the screen sends larger
+   portions (`_REC_ACCEPT_PORTION` is 5 today because each record was
+   slow). Expected: about a minute for a thousand records. Express mode
+   and single decisions in the record browser pay the same per-record
+   price, one at a time, which is why they need the background write
+   queue; a session cannot span separate clicks, so for those the fix is
+   an index that takes one changed entity instead of a rebuild.
+
+12. **Record jobs over projects picked freely** **BUILT 2026-12-10**
+   (`authority_job.html`; 00 §8). Item 10 could only start from an
+   authority, so a volume could not get its names extracted before its
+   records were linked, which is exactly when a person comparing
+   candidates by eye needs them. The job screen now lists every project
+   with a record label, grouped by authority, with ticks; the dashboard's
+   Projects tab has the way in. Nothing new on the extraction side: the
+   per-project calls of item 10, over the ticked projects.
+
 ---
 
 ## P10. Learning diagnostics (added 2026-09-11) — **BUILT 2026-10-01 (items 1–6 + 8; 7 partial)**

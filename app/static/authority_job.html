@@ -43,6 +43,11 @@
   .chip { display: inline-block; padding: 1px 7px; border-radius: 3px; background: #1a2740; font-size: 11px; }
   .job { border: 1px solid #14223f; border-radius: 4px; margin-bottom: 10px; }
   .job-head { padding: 6px 8px; background: #0d1b35; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  tr.grp td { background: #0d1b35; border-top: 1px solid #2a4a8e; color: #cde; padding: 7px 8px; }
+  tr.grp label { cursor: pointer; font-weight: 600; }
+  tr.off td { color: #5d6a82; }
+  td.tk, th.tk { width: 26px; padding-right: 0; }
+  #filter { background: #0d1b35; border: 1px solid #0f3460; color: #e0e0e0; border-radius: 4px; padding: 3px 8px; font-size: 12px; width: 200px; margin-left: 12px; font-weight: 400; }
 </style>
 <script src="/static/js/roles.js"></script>
 </head>
@@ -50,12 +55,13 @@
 <header>
   <h1 id="title">🧩 Record job</h1>
   <span class="meta" id="meta"></span>
-  <a class="back" id="back-browser" href="#">entity browser ↗</a>
+  <a class="back" id="back-browser" href="#" style="display:none;">entity browser ↗</a>
   <a class="back" style="margin-left:0" href="/static/dashboard.html">← dashboard</a>
 </header>
 <main>
   <div class="hint" style="margin-bottom:12px;">
-    One extraction over every project linked to this authority: one schema, one model, one run.
+    One extraction over every project ticked below: one schema, one model, one run.
+    The projects may belong to one authority, to several, or to none.
     The answers land where they always do, in each record's own JSON in its own project.
     A record that already has the schema, or already holds one of its fields, is left out and counted; the job goes on.
     So the same job can be run again whenever gaps were filled: it only asks what is still missing.
@@ -71,7 +77,7 @@
   </div>
   <textarea id="prompt" rows="2" placeholder="Prompt (optional). Text typed here is used INSTEAD of the built-in prompt, so it must be complete: say that the images are the fragments of one record in reading order, and what to extract."></textarea>
   <div class="row" style="margin-top:8px;">
-    <label title="Only records that are linked to an entity of this authority. Off: every record of the linked projects."><input type="checkbox" id="linked-only" checked onchange="planClear()"> linked records only</label>
+    <label title="On: only records that are linked to an entity of the authority their project resolves against (a project without an authority has none). Off: every record of the ticked projects."><input type="checkbox" id="linked-only" onchange="planClear()"> linked records only</label>
     <label title="Off: records that already have this schema are left out, so a second run only fills the gaps. On: they are asked again and what this schema wrote before is replaced (fields edited by hand stay)."><input type="checkbox" id="replace" onchange="planClear()"> replace existing</label>
     <label title="Attach the text the pages hold for each fragment"><input type="checkbox" id="with-text" checked> attach page text</label>
     <label class="ok" title="Send the requests to the provider's batch service instead of calling live: half price, usually minutes, at most 24 h. Needs an OpenAI / Azure model. The answers are written with ⬇ Apply below when the parts are completed."><input type="checkbox" id="overnight" style="accent-color:#22c55e;"> 🌙 as overnight jobs (half price)</label>
@@ -86,10 +92,12 @@
   <div id="status"></div>
   <div id="bar-wrap"><div id="bar"></div></div>
 
-  <h2>The linked projects</h2>
+  <h2>Projects <span class="dim" id="picked-n" style="font-weight:400;"></span>
+    <input id="filter" placeholder="filter by name or year…" oninput="renderTable()">
+  </h2>
   <table>
     <thead><tr>
-      <th>year</th><th>project</th>
+      <th class="tk"></th><th>year</th><th>project</th>
       <th class="n" title="Records of the project (after 'linked records only')">records</th>
       <th class="n" title="Records this run would ask the model about">to send</th>
       <th class="n" title="Left out: the record already has this schema">have it</th>
@@ -98,21 +106,28 @@
       <th class="n" title="Not part of the job: the record is not linked to an entity">not linked</th>
       <th>state</th>
     </tr></thead>
-    <tbody id="tbody"><tr><td colspan="9" class="dim">Loading…</td></tr></tbody>
+    <tbody id="tbody"><tr><td colspan="10" class="dim">Loading…</td></tr></tbody>
   </table>
   <div id="log"></div>
 
-  <h2>Overnight jobs over this authority
+  <h2>Overnight jobs <span id="jobs-scope">over several projects</span>
     <button onclick="loadJobs(true)" style="margin-left:10px;" title="Ask the provider for the current status of every part">⟳ refresh</button>
     <button onclick="applyAll()" title="Write the answers of every completed part onto the records">⬇ Apply all completed</button>
   </h2>
   <div id="jobs" class="dim">Loading…</div>
 </main>
 <script>
-const AUTH = new URLSearchParams(location.search).get('authority') || '';
+// Opened plain: nothing ticked. ?authority=<file>: that authority's projects
+// are ticked (the link on an authority). ?projects=a,b: those are ticked.
+const QS = new URLSearchParams(location.search);
+const AUTH = QS.get('authority') || '';
+const PRESET = (QS.get('projects') || '').split(',').map(x => x.trim()).filter(Boolean);
 const CHUNK = 3;                       // records per live call (one model call each)
-let projects = [];                     // [{name, source_year}] linked to the authority, by year
-let schemas = [];                      // [{key, name, from, n_have}] choices of the picker
+let all = [];                          // every project a job can run on: [{name, source_year, record_authority, may_manage}]
+let authInfo = {};                     // authority file -> {authority (its name), n_entities, missing}
+let ticked = new Set();                // names of the projects the job runs on
+let catalog = [];                      // every schema of the listed projects
+let schemas = [];                      // [{name, from, fields, held}] choices of the picker
 let rows = {};                         // project -> the dry run's answer or {error}
 let running = false, stopFlag = false, statusTimer = null;
 
@@ -156,44 +171,98 @@ function base() {
   };
 }
 
-// ── set-up: the linked projects, the schemas they hold, the models ──────────
+// ── set-up: the projects a job can run on, their schemas, the models ────────
 async function init() {
-  if (!AUTH) { $('tbody').innerHTML = '<tr><td colspan="9" class="dim">No authority given. Open this page from the dashboard\'s Entities view.</td></tr>'; return; }
-  $('back-browser').href = `/static/entities.html?authority=${encodeURIComponent(AUTH)}`;
   try {
-    const g = ((await api('GET', '/api/entities/groups')).groups || []).find(x => x.file === AUTH);
-    if (!g) throw new Error(`Authority file not found: ${AUTH}`);
-    projects = g.projects || [];
-    document.title = `Dedust · record job · ${g.authority || AUTH}`;
-    $('title').textContent = `🧩 Record job over 🏛 ${g.authority || AUTH}`;
-    $('meta').textContent = `${g.n_entities ?? '?'} entities · ${projects.length} linked project(s)`;
-  } catch (e) { $('tbody').innerHTML = `<tr><td colspan="9" class="bad">${esc(e.message || e)}</td></tr>`; return; }
+    const d = await api('GET', '/api/records/job-projects');
+    all = d.projects || []; authInfo = d.authorities || {};
+  } catch (e) { $('tbody').innerHTML = `<tr><td colspan="10" class="bad">${esc(e.message || e)}</td></tr>`; return; }
+  if (AUTH) {
+    $('back-browser').style.display = '';
+    $('back-browser').href = `/static/entities.html?authority=${encodeURIComponent(AUTH)}`;
+    $('jobs-scope').textContent = `over 🏛 ${(authInfo[AUTH] || {}).authority || AUTH}`;
+    $('linked-only').checked = true;              // the link on an authority: its linked records, as before
+    document.title = `Dedust · record job · ${(authInfo[AUTH] || {}).authority || AUTH}`;
+    all.forEach(p => { if (p.record_authority === AUTH && p.may_manage) ticked.add(p.name); });
+    if (!all.some(p => p.record_authority === AUTH)) setStatus(`No project resolves against ${AUTH} yet. Tick the projects the job should run on.`);
+  }
+  const known = new Map(all.map(p => [p.name, p]));
+  PRESET.forEach(n => { if (known.get(n)?.may_manage) ticked.add(n); });
   renderTable();
   await Promise.all([loadSchemas(), loadModels()]);
   loadJobs(false);
 }
 
-async function loadSchemas() {
-  // every schema a linked project holds; identical copies are one choice
-  let all = [];
-  try { all = (await api('GET', '/api/schemas/catalog')).schemas || []; } catch (e) { /* none */ }
-  const linked = new Set(projects.map(p => p.name));
-  const seen = {};
-  for (const s of all) {
-    if (!linked.has(s.project)) continue;
-    const text = JSON.stringify(s.schema);
-    const k = s.name + '\u0000' + text;
-    (seen[k] = seen[k] || {name: s.name, from: s.project, n: 0, fields: Object.keys((s.schema || {}).properties || {})}).n++;
+// The ticked projects, in the order of the table.
+function picked() { return groups().flatMap(g => g.items).filter(p => ticked.has(p.name)); }
+
+// The listed projects by the authority their records resolve against: the
+// authority the page was opened for first, the others by name, then the
+// projects that stand alone.
+function groups() {
+  const by = new Map();
+  for (const p of all) {
+    const k = p.record_authority || '';
+    if (!by.has(k)) by.set(k, []);
+    by.get(k).push(p);
   }
-  schemas = Object.values(seen).sort((a, b) => a.name.localeCompare(b.name));
+  const keys = [...by.keys()].sort((a, b) => (AUTH && a !== b ? (a === AUTH ? -1 : b === AUTH ? 1 : 0) : 0) || (!a) - (!b) || a.localeCompare(b));
+  return keys.map(k => ({key: k, name: k ? ((authInfo[k] || {}).authority || k) : '', items: by.get(k)}));
+}
+
+function shown(p) {
+  const q = ($('filter').value || '').trim().toLowerCase();
+  return !q || ticked.has(p.name) || p.name.toLowerCase().includes(q) || String(p.source_year ?? '').includes(q);
+}
+
+function tick(name, on) {
+  if (running) return;
+  if (on) ticked.add(name); else ticked.delete(name);
+  rows = {}; setStatus(''); renderTable(); renderSchemas();
+}
+function tickGroup(key, on) {
+  if (running) return;
+  const g = groups().find(x => x.key === key);
+  (g ? g.items : []).forEach(p => { if (p.may_manage && shown(p)) { if (on) ticked.add(p.name); else ticked.delete(p.name); } });
+  rows = {}; setStatus(''); renderTable(); renderSchemas();
+}
+
+async function loadSchemas() {
+  try { catalog = (await api('GET', '/api/schemas/catalog')).schemas || []; } catch (e) { catalog = []; }
+  renderSchemas();
+}
+
+// Every schema a listed project holds; identical copies are one choice. The
+// label says how many of the ticked projects hold it already (the others
+// get a copy when the run writes).
+function renderSchemas() {
+  const listed = new Set(all.map(p => p.name));
+  const seen = {};
+  for (const s of catalog) {
+    if (!listed.has(s.project)) continue;
+    const k = s.name + '\u0000' + JSON.stringify(s.schema);
+    const e = (seen[k] = seen[k] || {name: s.name, from: s.project, held: [], fields: Object.keys((s.schema || {}).properties || {})});
+    e.held.push(s.project);
+    if (ticked.has(s.project) && !ticked.has(e.from)) e.from = s.project;      // take it from a ticked project when one holds it
+  }
+  schemas = Object.values(seen).sort((a, b) => a.name.localeCompare(b.name) || a.from.localeCompare(b.from));
   const dupName = {};
   schemas.forEach(s => { dupName[s.name] = (dupName[s.name] || 0) + 1; });
   const sel = $('schema');
+  const was = (sel.value || '|').split('|');
+  const n = ticked.size;
   sel.innerHTML = schemas.length
-    ? schemas.map(s => `<option value="${esc(s.from)}|${esc(s.name)}" title="fields: ${esc(s.fields.join(', '))}">${esc(s.name)} · ` +
-        (dupName[s.name] > 1 ? `as in ${esc(s.from)} (differs between projects)` : `in ${s.n} of ${projects.length} project(s)`) + `</option>`).join('')
-    : '<option value="">no linked project has a schema yet</option>';
-  if (!schemas.length) setStatus('Make the schema in one of the linked projects first (editor → LLM panel → JSON), then come back: the job copies it to the others.');
+    ? schemas.map(s => {
+        const inTicked = s.held.filter(x => ticked.has(x)).length;
+        return `<option value="${esc(s.from)}|${esc(s.name)}" title="fields: ${esc(s.fields.join(', '))}">${esc(s.name)} · ` +
+          (dupName[s.name] > 1 ? `as in ${esc(s.from)} (differs between projects) · ` : '') +
+          (n ? `in ${inTicked} of ${n} ticked project(s)` : `in ${s.held.length} project(s)`) + `</option>`;
+      }).join('')
+    : '<option value="">no project has a schema yet</option>';
+  // keep the choice: the same schema text may now be taken from another project
+  const keep = schemas.find(s => s.name === was[1] && s.held.includes(was[0]));
+  if (keep) sel.value = `${keep.from}|${keep.name}`;
+  if (!schemas.length) setStatus('Make the schema in one of the projects first (editor → LLM panel → JSON), then come back: the job copies it to the others.');
 }
 
 async function loadModels() {
@@ -209,28 +278,47 @@ async function loadModels() {
   if (saved && [...sel.options].some(o => o.value === saved)) sel.value = saved;
 }
 
-// ── the table of linked projects ───────────────────────────────────────────
+// ── the table of projects, with the ticks ──────────────────────────────────
 function planClear() { if (running) return; rows = {}; renderTable(); setStatus(''); }
 
 function renderTable() {
-  if (!projects.length) { $('tbody').innerHTML = '<tr><td colspan="9" class="dim">No project resolves against this authority yet.</td></tr>'; return; }
-  $('tbody').innerHTML = projects.map(p => {
-    const r = rows[p.name];
-    const num = v => v == null ? '<span class="dim">·</span>' : v ? String(v) : '<span class="dim">0</span>';
-    let state = '<span class="dim">not counted yet</span>';
-    if (r && r.error) state = `<span class="bad">left out: ${esc(r.error)}</span>`;
-    else if (r) {
-      const bits = [];
-      if (r.schema_state === 'copy') bits.push('<span class="dim">gets a copy of the schema</span>');
-      if (r.live) bits.push(esc(r.live));
-      else if (r.pending) bits.push('<span class="warn">counting…</span>');
-      state = bits.join(' · ') || '<span class="ok">ready</span>';
+  $('picked-n').textContent = all.length ? `· ${ticked.size} of ${all.length} ticked` : '';
+  if (!all.length) { $('tbody').innerHTML = '<tr><td colspan="10" class="dim">No project has records yet: a project needs a record label (dashboard → Records).</td></tr>'; return; }
+  const dis = running ? ' disabled' : '';
+  const num = v => v == null ? '<span class="dim">·</span>' : v ? String(v) : '<span class="dim">0</span>';
+  let html = '';
+  for (const g of groups()) {
+    const items = g.items.filter(shown);
+    if (!items.length) continue;
+    const can = items.filter(p => p.may_manage);
+    const nOn = can.filter(p => ticked.has(p.name)).length;
+    const info = authInfo[g.key] || {};
+    html += `<tr class="grp"><td class="tk"><input type="checkbox" data-grp="${esc(g.key)}"${can.length && nOn === can.length ? ' checked' : ''}${can.length ? dis : ' disabled'} ` +
+        `onchange="tickGroup(this.dataset.grp, this.checked)" title="Tick or untick every project of this group"></td>` +
+      `<td colspan="9"><label onclick="this.closest('tr').querySelector('input').click()">${g.key ? '🏛 ' + esc(g.name) : 'Projects without an authority'}</label> ` +
+        `<span class="dim">· ${g.items.length} project${g.items.length === 1 ? '' : 's'}${nOn ? `, ${nOn} ticked` : ''}` +
+        `${g.key && info.n_entities != null ? ` · ${info.n_entities} entities` : ''}${info.missing ? ' · <span class="bad">authority file not found</span>' : ''}</span></td></tr>`;
+    for (const p of items) {
+      const on = ticked.has(p.name);
+      const r = on ? rows[p.name] : null;
+      let state = on ? '<span class="dim">not counted yet</span>' : '';
+      if (!p.may_manage) state = '<span class="dim">you may not run jobs here (needs the manage role)</span>';
+      else if (r && r.error) state = `<span class="bad">left out: ${esc(r.error)}</span>`;
+      else if (r) {
+        const bits = [];
+        if (r.schema_state === 'copy') bits.push('<span class="dim">gets a copy of the schema</span>');
+        if (r.live) bits.push(esc(r.live));
+        else if (r.pending) bits.push('<span class="warn">counting…</span>');
+        state = bits.join(' · ') || '<span class="ok">ready</span>';
+      }
+      html += `<tr${on ? '' : ' class="off"'}><td class="tk"><input type="checkbox" data-p="${esc(p.name)}"${on ? ' checked' : ''}${p.may_manage ? dis : ' disabled'} onchange="tick(this.dataset.p, this.checked)"></td>` +
+        `<td>${esc(p.source_year ?? '?')}</td><td>${esc(p.name)}</td>` +
+        `<td class="n">${num(r && !r.error ? r.n_in_scope : null)}</td><td class="n">${r && !r.error && r.n_planned ? `<b>${r.n_planned}</b>` : num(r && !r.error ? r.n_planned : null)}</td>` +
+        `<td class="n">${num(r && !r.error ? r.n_has_schema : null)}</td><td class="n">${r && !r.error && r.n_clash ? `<span class="warn" title="${esc(r.clash_text || '')}">${r.n_clash}</span>` : num(r && !r.error ? r.n_clash : null)}</td>` +
+        `<td class="n">${num(r && !r.error ? r.n_waiting : null)}</td><td class="n">${num(r && !r.error ? r.n_not_linked : null)}</td><td>${state}</td></tr>`;
     }
-    return `<tr><td>${esc(p.source_year ?? '?')}</td><td>${esc(p.name)}</td>` +
-      `<td class="n">${num(r && !r.error ? r.n_in_scope : null)}</td><td class="n">${r && !r.error && r.n_planned ? `<b>${r.n_planned}</b>` : num(r && !r.error ? r.n_planned : null)}</td>` +
-      `<td class="n">${num(r && !r.error ? r.n_has_schema : null)}</td><td class="n">${r && !r.error && r.n_clash ? `<span class="warn" title="${esc(r.clash_text || '')}">${r.n_clash}</span>` : num(r && !r.error ? r.n_clash : null)}</td>` +
-      `<td class="n">${num(r && !r.error ? r.n_waiting : null)}</td><td class="n">${num(r && !r.error ? r.n_not_linked : null)}</td><td>${state}</td></tr>`;
-  }).join('');
+  }
+  $('tbody').innerHTML = html || '<tr><td colspan="10" class="dim">No project matches the filter.</td></tr>';
 }
 
 // Why a project is left out, in plain words.
@@ -243,6 +331,8 @@ function leftOutReason(e) {
 async function plan() {
   const b = base();
   if (!b.schema_name) { setStatus('Pick a schema first.'); return null; }
+  const projects = picked();
+  if (!projects.length) { setStatus('Tick the projects the job should run on first.'); return null; }
   rows = {};
   $('btn-plan').disabled = true;
   const t0 = Date.now();
@@ -263,7 +353,7 @@ async function plan() {
 
 function totals() {
   const t = {projects: 0, left_out: 0, planned: 0, have: 0, clash: 0, waiting: 0, not_linked: 0, images: 0, fields: []};
-  for (const p of projects) {
+  for (const p of picked()) {
     const r = rows[p.name];
     if (!r || r.error) { if (r) t.left_out++; continue; }
     if (r.n_planned) t.projects++;
@@ -291,6 +381,7 @@ function busy(on) {
   $('btn-stop').style.display = on ? '' : 'none'; $('btn-stop').disabled = false; $('btn-stop').textContent = '■ Stop';
   ['schema', 'model', 'prompt', 'linked-only', 'replace', 'with-text', 'overnight', 'maxfrag'].forEach(id => { $(id).disabled = on; });
   if (!on) { clearInterval(statusTimer); statusTimer = null; }
+  renderTable();                                // the ticks are fixed while a run is under way
 }
 
 async function run() {
@@ -327,7 +418,7 @@ async function runLive(b, t) {
     setBar(n / Math.max(1, t.planned));
   };
   statusTimer = setInterval(paint, 1000);
-  for (const p of projects) {
+  for (const p of picked()) {
     const r = rows[p.name];
     if (!r || r.error || !r.n_planned) continue;
     const ids = r.items.map(i => i.id);
@@ -376,7 +467,7 @@ async function runOvernight(b) {
   const d0 = new Date();
   const tag = `aj-${d0.getUTCFullYear()}${pad(d0.getUTCMonth() + 1)}${pad(d0.getUTCDate())}-${pad(d0.getUTCHours())}${pad(d0.getUTCMinutes())}${pad(d0.getUTCSeconds())}`;
   let sent = 0, parts = 0;
-  const todo = projects.filter(p => rows[p.name] && !rows[p.name].error && rows[p.name].n_planned);
+  const todo = picked().filter(p => rows[p.name] && !rows[p.name].error && rows[p.name].n_planned);
   for (let i = 0; i < todo.length && !stopFlag; i++) {
     const p = todo[i], r = rows[p.name];
     const t0 = Date.now();
@@ -419,13 +510,13 @@ async function runOvernight(b) {
   await loadJobs(false);
 }
 
-// ── overnight jobs over this authority ─────────────────────────────────────
+// ── overnight jobs: over the authority the page was opened for, else all ───
 let jobList = [];
 async function loadJobs(refresh) {
   const el = $('jobs');
   if (refresh) el.insertAdjacentHTML('afterbegin', '<div class="warn" id="jobs-wait">asking the provider…</div>');
   try {
-    const d = await api('GET', `/api/entities/extract-jobs?authority=${encodeURIComponent(AUTH)}&refresh=${refresh ? 'true' : 'false'}`);
+    const d = await api('GET', `/api/entities/extract-jobs?${AUTH ? `authority=${encodeURIComponent(AUTH)}&` : ''}refresh=${refresh ? 'true' : 'false'}`);
     jobList = d.jobs || [];
     if (!jobList.length) { el.innerHTML = '<span class="dim">None yet.</span>'; return; }
     el.innerHTML = jobList.map(j => {
@@ -443,7 +534,7 @@ async function loadJobs(refresh) {
           return `<tr><td style="width:60px;">${esc(p.source_year ?? '?')}</td><td>${esc(p.project)}</td><td>${esc(p.job)}</td><td class="n">${p.n_cells ?? '?'} record(s)</td><td>${st}` +
             (p.failed_requests ? ` <span class="warn">${p.failed_requests} request(s) failed</span>` : '') + `<span id="part-${esc(j.id)}-${esc(p.project)}-${esc(p.job)}"></span></td></tr>`;
         }).join('') + `</tbody></table></div>`;
-    }).join('') + (d.hidden_projects ? `<div class="hint">${d.hidden_projects} linked project(s) you may not view are not shown.</div>` : '') +
+    }).join('') + (d.hidden_projects ? `<div class="hint">${d.hidden_projects} project(s) you may not view are not shown.</div>` : '') +
       '<div class="hint">A part that failed applied nothing: run the job again and that project is sent anew. A part is an ordinary overnight job of its project and can also be handled there (editor → ⚙ Batch → 🧩 Records: extract).</div>';
   } catch (e) { el.innerHTML = `<span class="bad">${esc(e.message || e)}</span>`; }
 }

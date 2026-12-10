@@ -328,6 +328,12 @@ header span { color: #888; font-size: 0.85rem; }
       <button id="btn-trash" onclick="openTrashModal()" style="background:#2a2a3e;border:none;color:#aaa;border-radius:4px;padding:4px 10px;cursor:pointer;font-size:0.8rem;"
               title="Deleted projects and pages — restore them or delete forever">🗑</button>
     </div>
+    <!-- the header is full: jobs over several projects get their own slim row under it -->
+    <div id="recjob-row" style="display:none;padding:6px 16px;border-bottom:1px solid #0f3460;font-size:0.78rem;color:#778;">
+      <a href="/static/authority_job.html" target="_blank" style="color:#93c5fd;text-decoration:none;"
+         title="One extraction with a schema over the records of any number of projects: tick the projects, one run, live or overnight; records that already have the answer are left out">🧩 Record job ↗</a>
+      <span style="margin-left:6px;">one extraction over any projects</span>
+    </div>
     <div id="project-list">
       <div class="empty"><div class="big">📂</div>Loading…</div>
     </div>
@@ -1005,7 +1011,7 @@ function setSidebarView(v) {
   _applySidebarView();
   renderProjectList();
 }
-// The header buttons belong to the Projects view (+ New, Inbox, trash); the
+// The header buttons belong to the Projects view (+ New, Inbox, trash), and so does the record-job row under it; the
 // Notes view reuses + New for a topic.
 function _applySidebarView() {
   ['projects', 'entities', 'notes', 'models'].forEach(k => document.getElementById('sv-' + k)?.classList.toggle('on', sidebarView === k));
@@ -1015,6 +1021,8 @@ function _applySidebarView() {
   if (nb) { nb.style.display = ((isProj || isNotes) && mayNew) ? '' : 'none'; nb.textContent = isNotes ? '+ Topic' : '+ New'; nb.title = isNotes ? 'A new topic of notes' : ''; }
   const ib = document.getElementById('btn-inbox');
   if (ib) ib.style.display = (isProj && _inboxEnabled && (!_me || _me.admin || _me.any_manage)) ? '' : 'none';
+  const rj = document.getElementById('recjob-row');
+  if (rj) rj.style.display = (isProj && (!_me || _me.admin || _me.any_manage)) ? '' : 'none';   // a job needs manage somewhere
   const tb = document.getElementById('btn-trash');
   if (tb) tb.style.display = isProj ? '' : 'none';
 }

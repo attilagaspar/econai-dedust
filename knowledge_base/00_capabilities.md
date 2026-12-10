@@ -555,13 +555,24 @@ only ever written by a person.
   entity has since been linked or holds another record's listing, and
   while a batch runs on the authority. (`clear` in the candidates panel
   still only drops the mark.)
-- **Record job over an authority** (07 P9 item 10, built 2026-12-08;
-  `app/static/authority_job.html`, opened with **🧩 Record job ↗** next
-  to an authority in the Entities tab and from the entity browser): one
-  extraction with a schema over the records of **every project linked to
-  the authority**, in one run. Pick one schema (any a linked project
-  holds; identical copies are one choice), one model, live or 🌙
-  overnight; "linked records only" (default on) asks only records that
+- **Record job over any number of projects** (07 P9 items 10 and 12,
+  built 2026-12-08, project picker 2026-12-10;
+  `app/static/authority_job.html`): one extraction with a schema over the
+  records of **every ticked project**, in one run. Three ways in:
+  **🧩 Record job ↗** in a slim row at the top of the dashboard's project
+  list (nothing ticked), the same link next to an authority in the Entities
+  tab and in the entity browser (that authority's projects ticked,
+  "linked records only" on), and `?projects=a,b`. The page lists every
+  project that has a record label (`GET /api/records/job-projects`; no
+  page is read, so it answers at once), grouped by the authority its
+  records resolve against, with a tick per project, a tick per group, a
+  filter box, and a last group "Projects without an authority"; a
+  project where the caller lacks *manage* is listed with its tick
+  greyed. So names, officers or any other schema can be extracted from a
+  volume **before** its records are linked. Pick one schema (any a listed
+  project holds; identical copies are one choice, and the label says how
+  many of the ticked projects hold it), one model, live or 🌙
+  overnight; "linked records only" asks only records that
   are linked to an entity. A dry run counts per project: records, to
   send, already have it, field already there, waiting in an overnight
   job, not linked. The run goes project after project with live progress
@@ -575,7 +586,8 @@ only ever written by a person.
   gaps are filled the same job only asks what is missing ("replace
   existing" asks again). Overnight: one job per project under a common
   tag; the page lists them as ONE job with its parts
-  (`GET /api/entities/extract-jobs`), ⟳ refreshes them, **⬇ Apply all
+  (`GET /api/entities/extract-jobs`: with `authority` the jobs over that
+  authority's projects, without it every tagged job), ⟳ refreshes them, **⬇ Apply all
   completed** writes every finished part. Answers stay where they always
   are: in each record's JSON in its own project. Server side this is the
   per-project extraction with `resolved_only`, `schema_from`,
