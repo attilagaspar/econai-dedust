@@ -62,6 +62,12 @@ function _rxpStyle() {
     '#rec-express .rxp-img{width:100%;display:block;background:#fff;border:1px solid #2a2a4a;border-radius:2px;cursor:zoom-in;}' +
     '#rec-express .rxp-cand{margin:0 0 16px;padding:6px;border:1px solid #16264f;border-radius:6px;}' +
     '#rec-express .rxp-cand:hover{border-color:#93c5fd;}' +
+    '#rec-express .rxp-people{margin:10px 0 6px;font-size:13px;color:#8a94a6;line-height:1.45;}' +
+    '#rec-express .rxp-people table{width:100%;border-collapse:collapse;margin-top:6px;}' +
+    '#rec-express .rxp-people th{text-align:left;font-weight:400;color:#667;padding:2px 10px 4px 0;border-bottom:1px solid #16264f;}' +
+    '#rec-express .rxp-people td{vertical-align:top;padding:5px 10px 5px 0;border-bottom:1px solid #111d3d;width:50%;}' +
+    '#rec-express .rxp-people .rxp-pn{color:#fde68a;}' +
+    '#rec-express .rxp-people .rxp-pr{color:#8a94a6;}' +
     '#rec-express .rxp-crop{position:relative;min-height:64px;}' +
     '#rec-express .rxp-over{display:none;position:absolute;inset:0;pointer-events:none;}' +
     '#rec-express .rxp-cand:hover .rxp-over{display:block;}' +
@@ -243,6 +249,7 @@ function _rxpRender() {
     (s ? `<div style="color:#c4b5fd;margin-bottom:6px;" title="${_escHtml(`${s.stage || ''} model ${s.model || ''} · ${s.reason || ''}`)}">🤖 the model suggests: ${_escHtml(s.verdict || '')}` +
          `${s.entity_id ? ' ' + _escHtml(s.entity_id) + ' ' + _escHtml(s.entity_name || '') : ''}${s.confidence != null ? ' (' + Number(s.confidence).toFixed(2) + ')' : ''}</div>` : '') +
     `<img class="rxp-img" src="${_rxpCropSrc(folder, f0.stem, f0.idx)}" onclick="_recShowCrop(this.src)" title="Click to enlarge">` +
+    `<div id="rxp-people" class="rxp-people"></div>` +
     (more.length
       ? `<div style="margin:8px 0 4px;"><button class="nav-btn" onclick="const b=document.getElementById('rxp-more');b.style.display=b.style.display==='none'?'block':'none';">` +
           `+ ${more.length} more fragment${more.length === 1 ? '' : 's'} of this record</button></div>` +
@@ -288,7 +295,7 @@ function _rxpDrawCands(r, c) {
     const flagsTxt = (k.seat_agree === false ? ' <span style="color:#f87171;" title="the record\'s seat differs">seat≠</span>' : '') +
                      (k.year_agree === false ? ' <span style="color:#f87171;" title="the record\'s founding year differs">year≠</span>' : '');
     const isSug = k.suggested || (sug.entity_id && sug.entity_id === k.id);
-    html += `<div class="rxp-cand"${isSug ? ' style="border-color:#a78bfa;"' : ''}>` +
+    html += `<div class="rxp-cand" onmouseenter="_rxpPeople(${i})"${isSug ? ' style="border-color:#a78bfa;"' : ''}>` +
       `<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:5px;">` +
         (k.score != null ? `<b style="color:#e0e6f5;" title="raw similarity ${k.score}${k.boost ? ' + boost ' + k.boost + ' (' + (k.boost_why || []).join(', ') + ')' : ''}">` +
           `${k.score}${k.boost ? `<span style="color:#86efac;">+${k.boost}</span>` : ''}</b>` : '') +
@@ -310,6 +317,42 @@ function _rxpDrawCands(r, c) {
   });
   right.innerHTML = html;
   _rxpMarkDraw();
+  _rxp.nPeople = c.n_people || 0;
+  _rxpPeople(null);
+}
+
+// Under the record's crop: the surnames the record shares with the candidate
+// the mouse is over, with the full names and roles on both sides. The server
+// compares (candidates-many: `shared_surnames`); the candidate's side is the
+// listing its crop shows. Stays on screen until another candidate is entered.
+function _rxpPeople(ci) {
+  const x = _rxp, box = document.getElementById('rxp-people');
+  const r = x && x.queue[x.i];
+  if (!box || !r) return;
+  const mine = x.nPeople || 0;
+  const k = ci == null ? null : (x.extra[r.id] || [])[ci];
+  if (!k) {
+    box.innerHTML = mine
+      ? `${mine} ${mine === 1 ? 'person' : 'people'} named in this record · move the mouse over a candidate to see the surnames they share`
+      : 'no names extracted for this record, so no surnames to compare';
+    return;
+  }
+  const ls = k.last_slice || {};
+  const who = `${_escHtml(k.id || '')} ${_escHtml(k.name || k.raw || '')}`;
+  const listing = `${ls.as_of ?? ''} ${_escHtml(ls.source || '')}`.trim();
+  const sh = k.shared_surnames || [];
+  if (!mine) { box.innerHTML = 'no names extracted for this record, so no surnames to compare'; return; }
+  if (k.n_people == null) { box.innerHTML = `${who}: no listing to read names from`; return; }
+  if (!k.n_people) { box.innerHTML = `${who}: no names extracted for its listing${listing ? ' (' + listing + ')' : ''}`; return; }
+  if (!sh.length) {
+    box.innerHTML = `<span style="color:#cde;">no shared surname</span> with ${who} · ${mine} named here, ${k.n_people} in its listing${listing ? ' (' + listing + ')' : ''}`;
+    return;
+  }
+  const side = list => list.map(p => `<span class="rxp-pn">${_escHtml(p.name)}</span>` +
+    ((p.roles || []).length ? ` <span class="rxp-pr">${_escHtml(p.roles.join(', '))}</span>` : '')).join('<br>');
+  box.innerHTML = `<b style="color:#86efac;">${sh.length} shared surname${sh.length === 1 ? '' : 's'}</b> with ${who}` +
+    `<table><tr><th>this record · ${mine} named</th><th>the candidate${listing ? ' · ' + listing : ''} · ${k.n_people} named</th></tr>` +
+    sh.map(e => `<tr><td>${side(e.a)}</td><td>${side(e.b)}</td></tr>`).join('') + `</table>`;
 }
 
 // One click: remember it, show the next record at once, store in the background.

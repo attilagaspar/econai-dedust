@@ -784,6 +784,8 @@ def test_express_mode_is_wired_into_the_record_browser():
     assert "confirm(" not in js                                    # no blocking popups
     # successor marks origin firms; "pass" stores the record with all of them
     assert "entity_ids:" in js and "finish marking all origin firms then click pass" in js
+    # the surnames the record shares with the candidate under the mouse, under the record's crop
+    assert 'onmouseenter="_rxpPeople(' in js and 'id="rxp-people"' in js and "shared_surnames" in js
     assert 'onclick="openRecordExpress()"' in (static / "js" / "records.js").read_text(encoding="utf-8")
     assert '<script src="js/records_express.js"></script>' in (static / "index.html").read_text(encoding="utf-8")
 
@@ -805,3 +807,62 @@ def test_the_suggested_entity_is_always_listed_first(client, project):
     assert c1[0]["id"] == "F000002" and c1[0]["suggested"] is True and c1[0]["score"] is not None
     assert "F000001" in [c["id"] for c in c1] and len({c["id"] for c in c1}) == len(c1)
     assert not any(c.get("suggested") for c in d["3"]["candidates"])
+
+
+def _persons(*rows):
+    return [{"role_original": role, "role_en": "", "name_as_printed": printed,
+             "name_parts": {"given_names": [], "family_names": fam, "noble_predicates": [], "honorifics": []}}
+            for role, printed, fam in rows]
+
+
+def test_people_are_read_from_any_list_of_named_persons_and_matched_on_surname():
+    from app import record_people as rp
+    here = rp.people_of({"data": {
+        "name_hu": "X", "other_names": [{"name": "Y", "lang": "de"}],              # a list of objects, not of people
+        "persons": _persons(("Igazgató", "Stern Jakab", ["Stern"]), ("Elnök", "Stern Jakab", ["Stern"]),
+                            ("Elnök", "vitéz nagybányai Horthy Miklós", ["Horthy"]),
+                            ("tag", "Kovács-Sebestyén Endre", ["Kovács-Sebestyén"]), ("tag", "N. N.", ["N."]))}})
+    assert [(p["name"], p["role"], p["keys"]) for p in here] == [
+        ("Stern Jakab", "Igazgató", ["stern"]), ("Stern Jakab", "Elnök", ["stern"]),
+        ("vitéz nagybányai Horthy Miklós", "Elnök", ["horthy"]),
+        ("Kovács-Sebestyén Endre", "tag", ["kovacssebestyen", "kovacs", "sebestyen"])]   # an initial is no surname
+    # another schema's wording of the same thing: flat keys
+    there = rp.people_of({"llm": {"officers": [{"full_name": "STERN János", "surname": "STERN", "title": "Vezérigazgató"},
+                                               {"name": "Kovacs Pál", "last_name": "Kovacs", "position": "pénztárnok"},
+                                               {"name": "Weisz Mór", "surname": "Weisz"}]}})
+    shared = rp.shared_surnames(here, there)
+    assert [(e["surname"], e["a"], e["b"]) for e in shared] == [
+        ("Kovács-Sebestyén", [{"name": "Kovács-Sebestyén Endre", "roles": ["tag"]}], [{"name": "Kovacs Pál", "roles": ["pénztárnok"]}]),
+        ("Stern", [{"name": "Stern Jakab", "roles": ["Igazgató", "Elnök"]}], [{"name": "STERN János", "roles": ["Vezérigazgató"]}])]
+    assert rp.people_of(None) == [] and rp.people_of({"data": {"name_hu": "X"}}) == []
+    assert rp.shared_surnames(here, []) == [] and rp.shared_surnames([], there) == []
+
+
+def test_candidates_carry_the_surnames_they_share_with_the_record(client, project, auth_dir):
+    # F000001's nearest listing lives in another project, with its people extracted; F000002 has no listing
+    other = f"_smoke_recp_{uuid.uuid4().hex[:6]}"
+    create_project(other, "A", ["firm"])
+    try:
+        _page(PROJECTS_ROOT / other / "annotations", "x1", [
+            _sh("firm", 100, 100, 900, 300, group_id=71,
+                structured={"schema_name": "persons_roles", "model": "m", "ts": "t",
+                            "data": {"persons": _persons(("Vezérigazgató", "Stern János", ["Stern"]), ("Igazgatók", "Klein Albert", ["Klein"]))}})])
+        a = _auth(auth_dir)
+        a["entities"][0]["slices"][0]["provenance"] = {"project": other, "stem": "x1", "idx": 0, "group_id": 71}
+        (auth_dir / AUTH).write_text(json.dumps(a, ensure_ascii=False), encoding="utf-8")
+        srv._AUTH_CACHE.clear(); srv._AUTH_META_CACHE.clear()
+        jf = PROJECTS_ROOT / project / "annotations" / "p1.json"
+        page = json.loads(jf.read_text(encoding="utf-8"))
+        page["shapes"][0]["structured"]["data"]["persons"] = _persons(
+            ("Igazgató", "Stern Jakab", ["Stern"]), ("Elnök", "Stern Jakab", ["Stern"]), ("Pénztárnok", "Nagy Pál", ["Nagy"]))
+        jf.write_text(json.dumps(page), encoding="utf-8")
+        d = client.get(f"/api/project/{project}/records/candidates-many?gids=1,2&k=5").json()["items"]
+        assert d["1"]["n_people"] == 2 and d["2"]["n_people"] == 0                # one person under two roles is one
+        by = {c["id"]: c for c in d["1"]["candidates"]}
+        assert by["F000001"]["n_people"] == 2
+        assert by["F000001"]["shared_surnames"] == [{"key": "stern", "surname": "Stern",
+                                                     "a": [{"name": "Stern Jakab", "roles": ["Igazgató", "Elnök"]}],
+                                                     "b": [{"name": "Stern János", "roles": ["Vezérigazgató"]}]}]
+        assert by["F000002"]["n_people"] is None and by["F000002"]["shared_surnames"] == []   # no listing to read
+    finally:
+        _rm(PROJECTS_ROOT / other)

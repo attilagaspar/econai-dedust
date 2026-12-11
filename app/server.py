@@ -11130,6 +11130,35 @@ def _attach_candidate_crops(cands: list) -> None:
         c["crop"] = crop
 
 
+def _attach_candidate_people(cands: list, people: list, pages: dict) -> None:
+    """For each candidate, in place: how many people its nearest listing
+    names (`n_people`; None when that listing cannot be read: no crop, page
+    gone) and the surnames it shares with the record's own `people`
+    (`shared_surnames`, as `record_people.shared_surnames` returns them:
+    `a` = the record, `b` = the candidate). The nearest listing is the one
+    the candidate's crop shows. `pages` caches the page files read,
+    {(folder, stem): data}, for the length of one call."""
+    from app import record_people as _rp
+    for c in cands:
+        c["n_people"], c["shared_surnames"] = None, []
+        crop = c.get("crop") or {}
+        if not crop.get("folder") or not crop.get("stem") or crop.get("idx") is None:
+            continue
+        key = (crop["folder"], crop["stem"])
+        if key not in pages:
+            try:
+                pages[key] = json.loads((Path(crop["folder"]) / f"{crop['stem']}.json").read_text(encoding="utf-8"))
+            except Exception:
+                pages[key] = None
+        shapes = (pages[key] or {}).get("shapes") or []
+        idx = crop["idx"]
+        if pages[key] is None or not isinstance(idx, int) or not 0 <= idx < len(shapes):
+            continue
+        theirs = _rp.people_of(shapes[idx].get("structured"))
+        c["n_people"] = len({p["name"] for p in theirs})
+        c["shared_surnames"] = _rp.shared_surnames(people, theirs)
+
+
 def _record_candidates(name: str, rec: dict, by_stem: dict, fname: str, k: int,
                        q: str | None = None, crops: bool = True) -> dict:
     """Candidates for one collected record: queries from its identity object
@@ -11367,8 +11396,14 @@ def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query
     are read once instead of once per record (a screen that walks the open
     records asks for the next few ahead). `gids` = record ids, comma
     separated, at most 20. Each item is what …/records/candidates returns
-    for that record, or {"error"} for an id that is not a record. Read-only."""
+    for that record, or {"error"} for an id that is not a record. Each item
+    also carries `n_people`, how many people the record's JSON names, and
+    each candidate `n_people` and `shared_surnames`: the surnames its
+    nearest listing shares with the record, with the full names and roles
+    on both sides (app/record_people.py). Read-only."""
     from app import record_resolve as _rr
+    from app import record_people as _rp
+    page_cache: dict = {}
     try:
         ids = [int(x) for x in gids.split(",") if x.strip()]
     except ValueError:
@@ -11411,7 +11446,10 @@ def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query
                     sc["name"] = ((index.get("raw_by_id") or {}).get(sid) or {}).get("name")
                 cands = [sc] + [c for c in cands if c.get("id") != sid]
         _attach_candidate_crops(cands)
+        mine = _rp.people_of(hs.get("structured"))
+        _attach_candidate_people(cands, mine, page_cache)
         out.update({"candidates": cands, "gid": gid, "name": rec.get("name"),
+                    "n_people": len({p["name"] for p in mine}),
                     "auto": {"verdict": verdict, "reason": reason}})
         items[str(gid)] = out
     return {"authority_file": fname, "source_year": sy, "accept_floor": _rr.GOOD_NAME, "items": items}

@@ -527,7 +527,17 @@ only ever written by a person.
   back"), **↶ undo last** (any number of steps back). Right, scrollable:
   the first crop of the top five candidates at full width, with score,
   entity link, nearest listing and facts; moving the mouse over one shows
-  **= same** and **→ successor** on its crop. A record may follow
+  **= same** and **→ successor** on its crop, and, on the left under the
+  record's crop, the **surnames the two share** (2026-12-11): one row per
+  shared surname, the full names with their roles on both sides ("Stern
+  Jakab Igazgató" | "Stern János Vezérigazgató"), or a line saying there
+  is none, or that one side has no names extracted. Names come from the
+  records' JSON: any list of people a schema extracted (a record job
+  fills them in for whole volumes); the candidate's side is the listing
+  its crop shows. Surnames match with accents and case folded; a
+  hyphenated surname also matches on each part; spelling variants (Weisz
+  / Weiss) do not match (`app/record_people.py`; `candidates-many`
+  returns `n_people` and, per candidate, `shared_surnames`). A record may follow
   several entities (a merger), so **→ successor** does not store: it marks
   that candidate as an origin firm (magenta frame, "origin firm" tag) and
   the record stays; a second click on it takes the mark off. While any is
