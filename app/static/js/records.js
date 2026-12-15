@@ -1033,6 +1033,7 @@ async function _batchRecrInit() {
 async function runResolveRecords(sorted, {dryRun = false} = {}) {
   if (!_recNeedProject()) return null;
   if (!_recCtx.record_authority) { showToast('Pick the authority the records resolve against first'); return null; }
+  if (_recCtx.source_year == null) { showToast('Set the source year of this project first (beside the authority)', 7000); return null; }
   const body = {
     pattern: typeof _cropsPatternFor === 'function' ? _cropsPatternFor(sorted) : null,
     accept_floor: parseFloat(document.getElementById('batch-recr-floor')?.value) || 85,
@@ -1069,7 +1070,6 @@ async function runResolveRecords(sorted, {dryRun = false} = {}) {
     if (dryRun) { showToast(head, 8000); return plan; }
     const todo = (plan.counts.same || 0) + (plan.counts.new || 0);
     if (!todo) { showToast('Nothing to write: ' + fmt(plan), 6000); return plan; }
-    if (plan.source_year == null && !(await _batchConfirmInline('Source year is not set: slices will carry no year. Continue anyway?', '▶ Continue'))) return null;
     if (!(await _batchConfirmInline(`Write ${todo} decision(s)? ${fmt(plan)}\n\nThe authority file gains slices${plan.counts.new ? ' and ' + plan.counts.new + ' new entit' + (plan.counts.new === 1 ? 'y' : 'ies') : ''}; each record's head fragment gets the mark (source auto). Human decisions are untouched.`, '▶ Resolve'))) return null;
     if (prog) prog.textContent = 'Resolving…';
     await post({...body, dry_run: false, background: true});

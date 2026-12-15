@@ -764,6 +764,45 @@ def test_undo_one_of_a_several_origin_successor_is_refused_when_another_link_res
     assert [e["id"] for e in data["entities"]] == ["F1", "F2", "F3"]
 
 
+def test_an_authority_needs_a_source_year_and_nothing_is_written_without_one(client, project, auth_dir):
+    cfgurl = f"/api/project/{project}/config"
+    # the year can be changed, not cleared, while the project resolves against an authority
+    r = client.patch(cfgurl, json={"source_year": ""})
+    assert r.status_code == 400 and "not cleared" in r.json()["detail"]
+    assert client.patch(cfgurl, json={"source_year": 1883}).status_code == 200
+    # without an authority the year is free; the authority cannot come back without a year
+    assert client.patch(cfgurl, json={"record_authority": ""}).status_code == 200
+    assert client.patch(cfgurl, json={"source_year": ""}).status_code == 200
+    r = client.patch(cfgurl, json={"record_authority": AUTH})
+    assert r.status_code == 400 and "source year first" in r.json()["detail"]
+    assert client.patch(cfgurl, json={"record_authority": AUTH, "source_year": 1882}).status_code == 200
+    # a config from before this rule (authority, no year): no write reaches the authority
+    cf = PROJECTS_ROOT / project / "config.json"
+    cfg = json.loads(cf.read_text(encoding="utf-8"))
+    cfg.pop("source_year")
+    cf.write_text(json.dumps(cfg), encoding="utf-8")
+    before = _auth(auth_dir)
+    url = f"/api/project/{project}/records/resolve"
+    for body in ({"gid": 2, "outcome": "new"}, {"gid": 1, "outcome": "same", "entity_id": "F000001"},
+                 {"gid": 3, "outcome": "successor", "entity_id": "F000003", "edge_type": "rename"}):
+        r = client.post(url, json=body)
+        assert r.status_code == 400 and "source year" in r.json()["detail"], r.text
+    r = client.post(f"/api/project/{project}/resolve-records", json={"mint_unmatched": True})
+    assert r.status_code == 400 and "source year" in r.json()["detail"]
+    r = client.post(f"/api/project/{project}/resolve-records", json={"mint_unmatched": True, "background": True})
+    assert r.status_code == 400
+    assert client.post(f"/api/project/{project}/records/accept-suggestions", json={}).status_code == 400
+    assert _auth(auth_dir) == before and all("authority" not in _head(project, i) for i in range(3))
+    # looking is still allowed: candidates, a dry run, taking a mark off; and other settings can be saved
+    assert client.get(f"/api/project/{project}/records/candidates?gid=1&k=3").status_code == 200
+    assert client.post(f"/api/project/{project}/resolve-records", json={"dry_run": True}).status_code == 200
+    assert client.post(url, json={"gid": 1, "outcome": "clear"}).status_code == 200
+    assert client.patch(cfgurl, json={"notes": "a note"}).status_code == 200
+    static = srv.Path(srv.__file__).parent / "static"
+    assert "Continue anyway" not in (static / "js" / "records.js").read_text(encoding="utf-8")
+    assert "Type the source year first" in (static / "js" / "batch.js").read_text(encoding="utf-8")
+
+
 def test_candidates_for_several_records_in_one_call(client, project):
     r = client.get(f"/api/project/{project}/records/candidates-many?gids=1,2,99&k=5")
     assert r.status_code == 200, r.text

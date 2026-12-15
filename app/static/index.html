@@ -1001,10 +1001,10 @@
       </div>
       <div id="batch-recr-opts" style="display:none;flex-direction:column;gap:6px;">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11px;color:#aaa;">
-          <span>Authority</span>
-          <select id="batch-recr-auth" onchange="_batchRecordsSetting('record_authority', this.value)" style="flex:1;min-width:140px;background:#0d1b35;border:1px solid #0f3460;color:#e0e0e0;border-radius:4px;padding:4px 6px;font-size:12px;"></select>
-          <span title="The year this source describes — slices are keyed on it">source year</span>
+          <span title="The year this source describes. Required: it must be set before an authority can be picked, and every record written to the authority carries it">source year</span>
           <input id="batch-recr-year" type="number" min="1000" max="2100" onchange="_batchRecordsSetting('source_year', this.value)" style="width:64px;background:#0d1b35;border:1px solid #333;border-radius:3px;color:#ccc;padding:2px 4px;font-size:11px;">
+          <span>Authority</span>
+          <select id="batch-recr-auth" onchange="_batchRecordsSetting('record_authority', this.value)" title="The authority the records resolve against. Set the source year first" style="flex:1;min-width:140px;background:#0d1b35;border:1px solid #0f3460;color:#e0e0e0;border-radius:4px;padding:4px 6px;font-size:12px;"></select>
         </div>
         <div id="batch-recr-batchrow" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:11px;color:#aaa;">
           <span title="Raw name similarity the best candidate needs to be accepted automatically">accept ≥</span>

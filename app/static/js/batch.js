@@ -335,12 +335,29 @@ async function _batchRecordsInit(op) {
 
 async function _batchRecordsSetting(key, value) {
   if (!_recCtx.project) return;
+  // an authority only with a source year: the year first (the server refuses the same)
+  const yearBox = document.getElementById('batch-recr-year');
+  if (key === 'record_authority' && value && !(yearBox && yearBox.value) && _recCtx.source_year == null) {
+    showToast('Type the source year first, then pick the authority', 7000);
+    await _batchRecordsInit(_batchOp());                  // the list goes back to what is stored
+    document.getElementById('batch-recr-year')?.focus();
+    return;
+  }
+  if (key === 'source_year' && !value && _recCtx.record_authority) {
+    showToast('The source year can be changed, not cleared, while an authority is picked', 7000);
+    await _batchRecordsInit(_batchOp());
+    return;
+  }
   try {
     const r = await fetch(`${API}/api/project/${encodeURIComponent(_recCtx.project)}/config`, {
       method: 'PATCH', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({[key]: value})});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { showToast('Config error: ' + (d.detail || r.status), 5000); return; }
+    if (!r.ok) {
+      showToast('Config error: ' + (d.detail || r.status), 7000);
+      await _batchRecordsInit(_batchOp());                // show what is stored, not what was refused
+      return;
+    }
     showToast({record_label: value ? `Record label: ${value}` : 'Record label cleared',
                record_authority: value ? `Record authority: ${value}` : 'Record authority cleared',
                source_year: value ? `Source year: ${value}` : 'Source year cleared'}[key] || `Layout columns: ${value}`);

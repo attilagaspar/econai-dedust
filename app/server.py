@@ -5488,6 +5488,16 @@ def api_update_config(name: str, body: ConfigUpdate):
                     cfg["source_year"] = int(str(sy).strip())
                 except ValueError:
                     raise HTTPException(status_code=400, detail="source_year must be an integer year")
+        if ((body.record_authority is not None or body.source_year is not None)
+                and cfg.get("record_authority") and not isinstance(cfg.get("source_year"), int)):
+            # a project tied to an authority always has its year: the records
+            # it writes there are dated by it, and the authority's views list
+            # the project under it
+            raise HTTPException(status_code=400, detail=(
+                "Set the source year first: a project that resolves against an authority needs the year of its source."
+                if body.record_authority else
+                f"This project resolves against {cfg['record_authority']}: its source year can be changed, not cleared "
+                "(clear the authority first)."))
         if body.tags is not None:
             try:
                 tags = normalize_tags(body.tags)
@@ -10895,6 +10905,16 @@ def _records_resolve_ctx(name: str):
     return cfg, label, mode, project_dir(name) / "annotations", fname, cfg.get("source_year")
 
 
+def _require_source_year(name: str, sy) -> None:
+    """Refuse a write into an authority from a project with no source year:
+    the slice (and a succession edge) is dated by it, and an observation
+    with no year cannot be placed in time."""
+    if not isinstance(sy, int) or isinstance(sy, bool):
+        raise HTTPException(status_code=400, detail=(
+            f"The source year of project '{name}' is not set. Set it first (⚙ Batch → Records: resolve, "
+            "beside the authority): every record written to an authority carries the year of its source."))
+
+
 def _auth_name_tokens(folded: str, index: dict) -> list:
     """The tokens the whole-name score compares: a folded string with the
     authority's phrases (legal forms) and trailing status tokens dropped."""
@@ -11638,6 +11658,8 @@ def api_resolve_record(name: str, body: ResolveRecordRequest):
     if body.outcome not in ("same", "new", "successor", "clear"):
         raise HTTPException(status_code=400, detail="outcome must be same | new | successor | clear")
     cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
+    if body.outcome != "clear":
+        _require_source_year(name, sy)
     coll, by_stem = _collect_for(name, label, mode)
     rec = coll["records"].get(body.gid)
     if not rec:
@@ -11742,7 +11764,9 @@ def api_resolve_records_batch(name: str, body: ResolveRecordsBatch):
     holds the authority in memory (an authority session) and writes it at
     the end; `background` runs it as a server job with live progress
     (`GET …/resolve-records/status`, `POST …/resolve-records/stop`)."""
-    _records_resolve_ctx(name)                      # fail early on a bad project
+    sy = _records_resolve_ctx(name)[5]              # fail early on a bad project
+    if not body.dry_run:
+        _require_source_year(name, sy)
     if not body.background:
         return _resolve_records(name, body)
     with _RESOLVE_JOBS_LOCK:
@@ -12469,6 +12493,8 @@ def api_accept_suggestions(name: str, body: AcceptSuggestionsRequest):
     the authority file is free between calls."""
     from app import record_resolve as _rr
     cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
+    if not body.dry_run and not body.dismiss:
+        _require_source_year(name, sy)
     coll, by_stem = _collect_for(name, label, mode)
     wanted = set(body.record_ids) if body.record_ids is not None else None
     allowed = set(body.verdicts or ["same", "successor", "new"]) - {"unsure"}

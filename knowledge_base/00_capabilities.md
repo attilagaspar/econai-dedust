@@ -352,7 +352,13 @@ only ever written by a person.
 - **Record-level resolution** (plan 13 §2, E3, built 2026-11-10;
   `app/record_resolve.py`): a project names the authority its records
   resolve against (`record_authority`) and the year its source describes
-  (`source_year`). `GET …/records/candidates?gid=` ranks entities for one
+  (`source_year`). **The year is required** (2026-12-15): the project
+  config refuses an authority with no year (set the year first; it can be
+  changed, not cleared, while an authority is picked; in the batch window
+  the year box comes before the authority list), and every write into the
+  authority (one decision, the batch run, accepting suggestions) is
+  refused for a project with no year (`_require_source_year`); looking,
+  dry runs and taking a mark off still work. `GET …/records/candidates?gid=` ranks entities for one
   record from its identity object (name_hu / name_de / other names as
   queries; seat, founding year, county, legal form as soft boosts) or its
   first line of text, with each candidate's facts, nearest listing and the

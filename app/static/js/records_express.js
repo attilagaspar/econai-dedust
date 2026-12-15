@@ -95,6 +95,7 @@ function openRecordExpress(opts = {}) {
   const d = _recData;
   if (!d) return;
   if (!d.record_authority) { showToast('Pick the authority the records resolve against first'); return; }
+  if (d.source_year == null) { showToast('Set the source year of this project first (⚙ Batch → Records: resolve)', 7000); return; }
   if (opts.withPassed) _rxpSetPassed([]);
   const passed = new Set(_rxpPassed());
   // the open records the browser lists (its text filter applies)
