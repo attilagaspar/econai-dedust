@@ -18,7 +18,7 @@ import re
 import threading
 from pathlib import Path
 
-_CACHE: dict = {}            # project name -> {"sig": .., "heads": {gid: {...}}}
+_CACHE: dict = {}            # project name -> {"sig": .., "key": .., "heads": {gid: {...}}}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -48,18 +48,24 @@ def _ann_signature(ann: Path) -> tuple:
         return (0, 0.0)
 
 
-def record_heads(name: str, ann: Path, pages: list, record_label, mode, collect=None) -> dict:
+def record_heads(name: str, ann: Path, pages, record_label, mode, collect=None, key=None) -> dict:
     """{group_id: {stem, idx, name, mark}} for a project's records, cached on
-    the annotations folder's signature. `pages` = [(stem, data)] as
-    `_records_pages` returns them; `mark` = the head's `authority` dict.
+    the annotations folder's signature (and `key`, when the caller gives
+    the record settings they depend on). `pages` = [(stem, data)] as
+    `_records_pages` returns them, or a function that returns them: it is
+    called only when the cache does not answer, so a caller need not read
+    the pages first (reading and parsing every page of a volume costs most
+    of a second). `mark` = the head's `authority` dict.
     `collect(pages, stem_order)` replaces the record-label sweep when the
     project's records come from dataset declarations (13 §6)."""
     from app import records as _records
-    sig = _ann_signature(ann)
+    sig = _ann_signature(ann)                  # taken before the pages are read: a write in between only costs a re-read
     with _CACHE_LOCK:
         c = _CACHE.get(name)
-        if c and c["sig"] == sig:
+        if c and c["sig"] == sig and c.get("key") == key:
             return c["heads"]
+    if callable(pages):
+        pages = pages()
     stem_order = {s: i for i, (s, _) in enumerate(pages)}
     coll = collect(pages, stem_order) if collect else _records.collect_records(pages, record_label, mode, stem_order)
     by_stem = dict(pages)
@@ -84,7 +90,7 @@ def record_heads(name: str, ann: Path, pages: list, record_label, mode, collect=
                       "suggestion": ({k: sug.get(k) for k in ("verdict", "entity_id", "entity_name", "confidence", "stage")}
                                      if sug else None)}
     with _CACHE_LOCK:
-        _CACHE[name] = {"sig": sig, "heads": heads}
+        _CACHE[name] = {"sig": sig, "key": key, "heads": heads}
     return heads
 
 

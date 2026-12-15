@@ -342,17 +342,23 @@ def merged_entity(raw_by_id: dict, members: dict | None, cid: str) -> dict:
     return out
 
 
-def has_slice_from(entity: dict, source: str, except_gid=None) -> bool:
-    """True when the entity already carries a slice from `source` (another
-    record of the same source), unless that slice is this very record's."""
+def other_slice_from(entity: dict, source: str, except_gid=None):
+    """The slice the entity already carries from `source` (another record of
+    the same source), unless that slice is this very record's; else None."""
     for sl in entity.get("slices") or []:
         if sl.get("source") != source:
             continue
         prov = sl.get("provenance") or {}
         if except_gid is not None and prov.get("group_id") == except_gid:
             continue
-        return True
-    return False
+        return sl
+    return None
+
+
+def has_slice_from(entity: dict, source: str, except_gid=None) -> bool:
+    """True when the entity already carries a slice from `source` (another
+    record of the same source), unless that slice is this very record's."""
+    return other_slice_from(entity, source, except_gid) is not None
 
 
 def first_seen(entity: dict):
@@ -377,7 +383,7 @@ def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
                      rescore=None, exclude_source: str | None = None, own_gid=None,
                      members: dict | None = None, cited: set | None = None,
                      keyed: set | None = None, pointed: set | None = None,
-                     as_of=None) -> list:
+                     as_of=None, keep: set | None = None) -> list:
     """Union of the matcher's candidate lists (one per query), best score per
     entity, blocking boosts applied for ranking; `score` is the string
     similarity (re-scored by `rescore(query, matched)` when given — the
@@ -389,7 +395,12 @@ def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
     candidate — so a bootstrap mints every record, and a dry run says what
     the real run does. Candidates are survivors (the matcher collapses
     duplicates), so the slices and facts looked at are the merged group's
-    (`members`, see `merged_entity`).
+    (`members`, see `merged_entity`). The ids in `keep` are listed all the
+    same (an entity a model named for this record), each with
+    `in_source_gid`: the other record of this source it already holds.
+
+    An entity found by its id (`via` "id") keeps its score: an id has no
+    name to compare.
 
     `as_of` is the year of the source being resolved: the facts shown and
     `last_slice` are those of the entity's slice nearest to it in time,
@@ -403,10 +414,11 @@ def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
             cid = c.get("id")
             if not cid:
                 continue
-            if exclude_source and has_slice_from(merged_entity(raw_by_id, members, cid), exclude_source, own_gid):
+            if (exclude_source and not (keep and cid in keep)
+                    and has_slice_from(merged_entity(raw_by_id, members, cid), exclude_source, own_gid)):
                 continue
             score = c.get("score", 0)
-            if rescore is not None:
+            if rescore is not None and c.get("via") != "id":
                 score = rescore(q, c.get("matched") or "")
             cur = best.get(cid)
             if not cur or score > cur["score"]:
@@ -428,7 +440,9 @@ def merge_candidates(per_query: list, raw_by_id: dict, ident: dict, k: int = 8,
         last = slices[-1] if slices else {}
         seat_ok, seat_year = fact_agrees(seats_agree, ident.get("seat"), ent, "seat", as_of)
         year_ok, year_year = fact_agrees(years_agree, ident.get("founded"), ent, "founded", as_of)
+        other = other_slice_from(ent, exclude_source, own_gid) if exclude_source else None
         out.append({**c, "boost": b, "boost_why": why, "ranked": c["score"] + b,
+                    "in_source_gid": ((other.get("provenance") or {}).get("group_id") if other else None),
                     "keyed": is_keyed, "pointed": is_pointed,
                     "facts": facts, "n_slices": len(slices),
                     "seat_agree": seat_ok, "seat_agree_as_of": seat_year,

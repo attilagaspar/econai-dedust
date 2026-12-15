@@ -293,7 +293,8 @@ function _rxpDrawCands(r, c) {
     const ls = k.last_slice || {};
     const hasCrop = k.crop && k.crop.stem && k.crop.idx != null;
     const flagsTxt = (k.seat_agree === false ? ' <span style="color:#f87171;" title="the record\'s seat differs">seat≠</span>' : '') +
-                     (k.year_agree === false ? ' <span style="color:#f87171;" title="the record\'s founding year differs">year≠</span>' : '');
+                     (k.year_agree === false ? ' <span style="color:#f87171;" title="the record\'s founding year differs">year≠</span>' : '') +
+                     (k.in_source_gid != null ? ` <span style="color:#fbbf24;" title="this entity already holds another record of this volume, so it is not a candidate on its own: it is listed because the model named it">already in this volume: record ${_escHtml(String(k.in_source_gid))}</span>` : '');
     const isSug = k.suggested || (sug.entity_id && sug.entity_id === k.id);
     html += `<div class="rxp-cand" onmouseenter="_rxpPeople(${i})"${isSug ? ' style="border-color:#a78bfa;"' : ''}>` +
       `<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:5px;">` +

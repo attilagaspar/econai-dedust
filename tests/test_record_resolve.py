@@ -786,6 +786,7 @@ def test_express_mode_is_wired_into_the_record_browser():
     assert "entity_ids:" in js and "finish marking all origin firms then click pass" in js
     # the surnames the record shares with the candidate under the mouse, under the record's crop
     assert 'onmouseenter="_rxpPeople(' in js and 'id="rxp-people"' in js and "shared_surnames" in js
+    assert "in_source_gid" in js                                   # a candidate that already holds a record of the volume says so
     assert 'onclick="openRecordExpress()"' in (static / "js" / "records.js").read_text(encoding="utf-8")
     assert '<script src="js/records_express.js"></script>' in (static / "index.html").read_text(encoding="utf-8")
 
@@ -807,6 +808,25 @@ def test_the_suggested_entity_is_always_listed_first(client, project):
     assert c1[0]["id"] == "F000002" and c1[0]["suggested"] is True and c1[0]["score"] is not None
     assert "F000001" in [c["id"] for c in c1] and len({c["id"] for c in c1}) == len(c1)
     assert not any(c.get("suggested") for c in d["3"]["candidates"])
+
+
+def test_the_suggested_entity_is_listed_even_when_it_holds_another_record_of_the_volume(client, project):
+    # record 3 is decided as F000003; a model had named F000003 for record 2 as well
+    r = client.post(f"/api/project/{project}/records/resolve", json={"gid": 3, "outcome": "same", "entity_id": "F000003"})
+    assert r.status_code == 200, r.text
+    jf = PROJECTS_ROOT / project / "annotations" / "p1.json"
+    data = json.loads(jf.read_text(encoding="utf-8"))
+    data["shapes"][1]["authority_suggestion"] = {"verdict": "successor", "entity_id": "F000003", "confidence": 0.8}
+    jf.write_text(json.dumps(data), encoding="utf-8")
+    c2 = client.get(f"/api/project/{project}/records/candidates-many?gids=2&k=5").json()["items"]["2"]["candidates"]
+    assert c2[0]["id"] == "F000003" and c2[0]["suggested"] is True
+    assert c2[0]["in_source_gid"] == 3                              # and it says which record it already holds
+    # the rule itself stands: without a suggestion the entity is no candidate for another record of the volume
+    one = client.get(f"/api/project/{project}/records/candidates?gid=2&k=5&q=F000003").json()["candidates"]
+    assert "F000003" not in [c["id"] for c in one]
+    # an entity looked up by its id comes first, whatever the record's own facts favour
+    one = client.get(f"/api/project/{project}/records/candidates?gid=1&k=3&q=F000002").json()["candidates"]
+    assert one[0]["id"] == "F000002" and one[0]["via"] == "id" and one[0]["in_source_gid"] is None
 
 
 def _persons(*rows):
@@ -864,5 +884,49 @@ def test_candidates_carry_the_surnames_they_share_with_the_record(client, projec
                                                      "a": [{"name": "Stern Jakab", "roles": ["Igazgató", "Elnök"]}],
                                                      "b": [{"name": "Stern János", "roles": ["Vezérigazgató"]}]}]
         assert by["F000002"]["n_people"] is None and by["F000002"]["shared_surnames"] == []   # no listing to read
+    finally:
+        _rm(PROJECTS_ROOT / other)
+
+
+def test_a_candidates_volume_is_read_once_not_once_per_candidate(client, project, auth_dir, monkeypatch):
+    # every entity's nearest listing lives in one other project: its pages are read for the first
+    # candidate only, and again only after the volume changed
+    from app import entities as ent
+    other = f"_smoke_recp_{uuid.uuid4().hex[:6]}"
+    create_project(other, "A", ["firm"])
+    try:
+        pd = PROJECTS_ROOT / other
+        cfg = json.loads((pd / "config.json").read_text(encoding="utf-8"))
+        cfg.update({"record_label": "firm", "layout_columns": "1", "record_authority": AUTH, "source_year": 1877})
+        (pd / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _page(pd / "annotations", "x1", [
+            _sh("firm", 100, 100 + 200 * i, 900, 250 + 200 * i, group_id=i + 1, authority={"id": f"F00000{i + 1}", "outcome": "new"})
+            for i in range(3)])
+        a = _auth(auth_dir)
+        for i, e in enumerate(a["entities"]):
+            e["slices"] = [{"as_of": 1877, "source": other, "type": "firm", "parent": None, "name": e["name"], "attrs": e["attrs"],
+                            "provenance": {"project": other, "stem": "x1", "group_id": i + 1}, "seq": i + 1}]
+        (auth_dir / AUTH).write_text(json.dumps(a, ensure_ascii=False), encoding="utf-8")
+        srv._AUTH_CACHE.clear(); srv._AUTH_META_CACHE.clear(); ent._CACHE.clear()
+        read = []
+        real = srv._records_pages
+        monkeypatch.setattr(srv, "_records_pages", lambda ann, *a, **k: (read.append(ann.parent.name), real(ann, *a, **k))[1])
+        url = f"/api/project/{project}/records/candidates-many?gids=1,2,3&k=5"
+        d = client.get(url).json()["items"]
+        crops = {c["id"]: (c["crop"]["stem"], c["crop"]["idx"]) for it in d.values() for c in it["candidates"]}
+        assert len(crops) >= 2 and all(crops[i] == ("x1", int(i[-1]) - 1) for i in crops)   # each found by its mark
+        assert read.count(other) == 1
+        client.get(url)
+        assert read.count(other) == 1                                             # remembered
+        # the volume changes: read again, once, and the new state is what comes back
+        jf = pd / "annotations" / "x1.json"
+        page = json.loads(jf.read_text(encoding="utf-8"))
+        page["shapes"].insert(0, _sh("firm", 100, 20, 900, 80, group_id=9))
+        jf.write_text(json.dumps(page), encoding="utf-8")
+        import os
+        os.utime(jf, (time.time() + 5, time.time() + 5))
+        d = client.get(url).json()["items"]
+        crops = {c["id"]: (c["crop"]["stem"], c["crop"]["idx"]) for it in d.values() for c in it["candidates"]}
+        assert read.count(other) == 2 and all(crops[i] == ("x1", int(i[-1])) for i in crops)
     finally:
         _rm(PROJECTS_ROOT / other)

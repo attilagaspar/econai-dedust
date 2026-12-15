@@ -11160,12 +11160,13 @@ def _attach_candidate_people(cands: list, people: list, pages: dict) -> None:
 
 
 def _record_candidates(name: str, rec: dict, by_stem: dict, fname: str, k: int,
-                       q: str | None = None, crops: bool = True) -> dict:
+                       q: str | None = None, crops: bool = True, keep: set | None = None) -> dict:
     """Candidates for one collected record: queries from its identity object
     (13 §1b) or its name text; union over the queries; blocking boosts.
     A keyword `q` (the panel's search box) replaces the record's own names:
     the same ranking, facts and crops for whatever the user types — a name
-    fragment, an alias, a seat, or an entity id."""
+    fragment, an alias, a seat, or an entity id. `keep` = entity ids listed
+    even when they already hold another record of this source."""
     from app import record_resolve as _rr
     head = rec["fragments"][0]
     shapes = (by_stem.get(head["stem"]) or {}).get("shapes") or []
@@ -11241,7 +11242,7 @@ def _record_candidates(name: str, rec: dict, by_stem: dict, fname: str, k: int,
                                  exclude_source=None if kind == "ledger" else name,
                                  own_gid=_rr_own_gid(rec),
                                  members=index.get("members"), cited=cited, keyed=keyed, pointed=pointed,
-                                 as_of=cfg.get("source_year"))
+                                 as_of=cfg.get("source_year"), keep=keep)
     if crops:                  # the batch needs no crop locations (each lookup walks a project's records)
         _attach_candidate_crops(cands)
     cur = _rr.summary(head_shape.get("authority"))
@@ -11435,8 +11436,10 @@ def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query
         if sid:
             sid = (index.get("canonical") or {}).get(sid, sid)
             sc = next((c for c in wide if c.get("id") == sid), None)
-            if sc is None:         # not even in the wide pool: look it up by its id
-                sc = next((c for c in _record_candidates(name, rec, by_stem, fname, 3, q=sid, crops=False)["candidates"]
+            if sc is None:         # not in the wide pool (far in name, or it already holds
+                                   # another record of this source): look it up by its id
+                sc = next((c for c in _record_candidates(name, rec, by_stem, fname, 3, q=sid, crops=False,
+                                                         keep={sid})["candidates"]
                            if c.get("id") == sid), None)
                 if sc is not None:
                     sc.update({"score": None, "boost": None, "via": "suggestion"})
@@ -12042,15 +12045,19 @@ def _linked_projects_cached(fname: str, ttl: float = 30.0) -> list:
 
 
 def _project_heads(name: str):
-    """(heads, label) for a linked project — record heads with their marks."""
+    """(heads, label, annotations folder) for a linked project: record heads
+    with their marks. The pages are read only when the folder changed since
+    the heads were last made (or the record settings did): this is asked
+    once per candidate when candidates are listed, and reading a whole
+    volume each time was most of that call's time."""
     from app import entities as _ent
     cfg = load_config(name)
     ds_names = _record_datasets_for(cfg)
     label, mode = (None, None) if ds_names else _records_settings(cfg)
     ann = project_dir(name) / "annotations"
-    pages = _records_pages(ann)
     collect = (lambda pg, so: _ds_collect_records(ann, pg, ds_names)) if ds_names else None
-    return (_ent.record_heads(name, ann, pages, label, mode, collect=collect),
+    key = (label, mode, tuple(ds_names))
+    return (_ent.record_heads(name, ann, lambda: _records_pages(ann), label, mode, collect=collect, key=key),
             label or ", ".join(ds_names), ann)
 
 
