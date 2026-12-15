@@ -11398,7 +11398,8 @@ def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query
     records asks for the next few ahead). `gids` = record ids, comma
     separated, at most 20. Each item is what …/records/candidates returns
     for that record, or {"error"} for an id that is not a record. Each item
-    also carries `n_people`, how many people the record's JSON names, and
+    also carries `mintable` (the record has a name an entity can be made
+    from), `n_people`, how many people the record's JSON names, and
     each candidate `n_people` and `shared_surnames`: the surnames its
     nearest listing shares with the record, with the full names and roles
     on both sides (app/record_people.py). Read-only."""
@@ -11452,6 +11453,7 @@ def api_record_candidates_many(name: str, gids: str = Query(...), k: int = Query
         mine = _rp.people_of(hs.get("structured"))
         _attach_candidate_people(cands, mine, page_cache)
         out.update({"candidates": cands, "gid": gid, "name": rec.get("name"),
+                    "mintable": bool(_rr.display_name(rec.get("name") or "", out.get("identity") or {})),
                     "n_people": len({p["name"] for p in mine}),
                     "auto": {"verdict": verdict, "reason": reason}})
         items[str(gid)] = out
@@ -11467,6 +11469,51 @@ class ResolveRecordRequest(BaseModel):
     note:      Optional[str] = None
     source:    str = "human"                # human | auto
     score:     Optional[float] = None
+    typed_name: Optional[str] = None        # new | successor: a name typed by hand for a record that has
+                                            # none to make an entity from; added to the record's other_names
+
+
+def _record_add_name(rec: dict, by_stem: dict, ann: Path, typed: str) -> None:
+    """Add a name typed by hand to the record: one more item of
+    `other_names` ({"name", "lang": null}) in the structured object of its
+    head fragment, marked as a hand edit like any edit of that object
+    (app/structured.py), so a later model run leaves it alone. A record
+    with no structured object gets one, owned by the project schema that
+    declares `other_names` when there is one. `rec` and `by_stem` are
+    brought up to date in place."""
+    from app import structured as _st
+    import datetime as _dt
+    head = rec["fragments"][0]
+    jf = ann / f"{head['stem']}.json"
+    with _SHAPE_MERGE_LOCK:
+        try:
+            data = json.loads(jf.read_text(encoding="utf-8"))
+            shape = data["shapes"][head["idx"]]
+        except Exception:
+            raise HTTPException(status_code=500, detail="could not read the head fragment")
+        prev = shape.get("structured") if isinstance(shape.get("structured"), dict) else None
+        obj = dict(_st.data_of(prev) or {})
+        names = list(obj.get("other_names")) if isinstance(obj.get("other_names"), list) else []
+        if not any(isinstance(o, dict) and str(o.get("name") or "").strip() == typed for o in names):
+            names.append({"name": typed, "lang": None})
+        obj["other_names"] = names
+        schema = None
+        if prev is None:
+            for p in sorted((ann.parent / "schemas").glob("*.json")):
+                try:
+                    if "other_names" in _st.schema_fields(json.loads(p.read_text(encoding="utf-8"))):
+                        schema = p.stem
+                        break
+                except Exception:
+                    continue
+        st = _st.apply_edit(prev, obj, schema, _dt.datetime.utcnow().isoformat() + "Z")
+        shape["structured"] = st
+        _write_json(jf, data)
+    shapes = (by_stem.get(head["stem"]) or {}).get("shapes") or []
+    if 0 <= head["idx"] < len(shapes):
+        shapes[head["idx"]]["structured"] = st
+    if isinstance(rec.get("identity"), dict):
+        rec["identity"] = {**rec["identity"], "other_names": names}
 
 
 def _apply_resolution(name: str, rec: dict, by_stem: dict, ann: Path, fname: str,
@@ -11584,7 +11631,10 @@ def api_resolve_record(name: str, body: ResolveRecordRequest):
     alias) on the entity; new → mint; successor → mint + typed edge from
     the predecessor (from each of `entity_ids` when the record follows
     several entities); clear → drop the mark. The head fragment's `authority`
-    records the decision with `outcome` and `source` (human | auto)."""
+    records the decision with `outcome` and `source` (human | auto).
+    `typed_name` (new, successor): a name typed by hand for a record that
+    has none to make an entity from; it is added to the record's
+    `other_names` first (`_record_add_name`), then the decision is stored."""
     if body.outcome not in ("same", "new", "successor", "clear"):
         raise HTTPException(status_code=400, detail="outcome must be same | new | successor | clear")
     cfg, label, mode, ann, fname, sy = _records_resolve_ctx(name)
@@ -11594,6 +11644,15 @@ def api_resolve_record(name: str, body: ResolveRecordRequest):
         raise HTTPException(status_code=404, detail=f"Record {body.gid} not found")
     if body.entity_ids is not None and (body.outcome != "successor" or not body.entity_ids):
         raise HTTPException(status_code=400, detail="entity_ids: one or more predecessors, with outcome successor only")
+    typed = " ".join((body.typed_name or "").split())
+    if body.typed_name is not None:
+        if body.outcome not in ("new", "successor"):
+            raise HTTPException(status_code=400, detail="typed_name: with outcome new or successor only")
+        if not typed:
+            raise HTTPException(status_code=400, detail="typed_name: the name is empty")
+        if len(typed) > 300:
+            raise HTTPException(status_code=400, detail="typed_name: at most 300 characters")
+        _record_add_name(rec, by_stem, ann, typed)
     return _apply_resolution(name, rec, by_stem, ann, fname, sy, body.gid, body.outcome,
                              body.entity_id, body.edge_type, body.note, body.source, body.score,
                              entity_ids=body.entity_ids)

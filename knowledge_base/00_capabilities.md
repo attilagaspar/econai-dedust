@@ -546,7 +546,16 @@ only ever written by a person.
   `successor` edge from every marked entity
   (`POST …/records/resolve` with `entity_ids`; the mark keeps them under
   `edges`) and goes on, and new / same / undo last wait; with no mark left
-  the record is back where it started. A click on new, same or the
+  the record is back where it started. **A record with no name**
+  (2026-12-15): an entity cannot be made from it, so new (or the finishing
+  pass) on such a record first opens a box over the candidates, with the
+  record's crop still readable: type the name as printed, Enter stores,
+  Esc cancels. The name becomes one more item of the record's
+  `other_names` (`{"name", "lang": null}`, marked as a hand edit; a record
+  with no JSON yet gets one, owned by the project schema that declares
+  `other_names`) and the entity is made from it in the same call
+  (`typed_name` on `POST …/records/resolve`; `candidates-many` says per
+  record whether it is `mintable`). A click on new, same or the
   finishing pass shows the next record at
   once: the writes go out one after the other in the background ("saving
   N…" in the header; a click that could not be stored is named in red and

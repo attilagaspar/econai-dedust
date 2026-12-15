@@ -17,6 +17,11 @@
 // of the records ahead are asked for in one call per few records, and the
 // record browser is reloaded once, on leaving, not after every decision.
 //
+// A record with no name cannot become an entity. "New" (and "pass" with
+// origin firms marked) on such a record asks for the name first, in a box
+// over the candidates; the typed name is stored in the record's other names
+// and the entity is made from it, in the same call.
+//
 // "Pass" leaves the record open and remembers it in this browser (keyed by
 // the head box, so a resweep does not lose it): passed records do not come
 // up again in express mode until they are brought back.
@@ -51,7 +56,10 @@ function _rxpStyle() {
   st.textContent =
     '#rec-express{position:fixed;inset:0;z-index:2600;background:#0a1128;color:#ccc;font-size:12px;display:flex;flex-direction:column;}' +
     '#rec-express .rxp-head{display:flex;align-items:center;gap:12px;padding:8px 14px;border-bottom:1px solid #1a3a6e;}' +
-    '#rec-express .rxp-body{flex:1;min-height:0;display:flex;}' +
+    '#rec-express .rxp-body{flex:1;min-height:0;display:flex;position:relative;}' +
+    '#rxp-name{position:absolute;top:0;bottom:0;left:50%;right:0;z-index:5;background:rgba(5,9,24,.84);display:flex;align-items:flex-start;justify-content:center;padding-top:90px;}' +
+    '#rxp-name .rxp-name-box{width:min(540px,86%);background:#101c3d;border:1px solid #fbbf24;border-radius:8px;padding:16px 18px;box-shadow:0 10px 40px rgba(0,0,0,.7);}' +
+    '#rxp-name-in{width:100%;box-sizing:border-box;font-size:16px;padding:9px 10px;border-radius:6px;border:1px solid #2a4a8e;background:#0a1128;color:#eef;}' +
     '#rec-express .rxp-pane{flex:1;min-width:0;overflow-y:auto;padding:0 14px 40px;}' +
     '#rec-express .rxp-bar{position:sticky;top:0;z-index:2;background:#0a1128;display:flex;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #16264f;margin-bottom:8px;}' +
     '#rec-express .rxp-btn{font-size:15px;font-weight:600;padding:9px 20px;border-radius:6px;border:1px solid #2a4a8e;background:#12224a;color:#dde;cursor:pointer;}' +
@@ -95,7 +103,8 @@ function openRecordExpress(opts = {}) {
   document.getElementById('rec-express')?.remove();
   _rxpStyle();
   _rxp = {queue, i: 0, hist: [], cand: {}, chain: Promise.resolve(), pending: 0, busy: false,
-          passedEarlier: open.length - queue.length, extra: {}, origins: [], markAt: {}};
+          passedEarlier: open.length - queue.length, extra: {}, origins: [], markAt: {},
+          info: {}, naming: null};
   const m = document.createElement('div');
   m.id = 'rec-express';
   m.innerHTML =
@@ -116,7 +125,9 @@ function openRecordExpress(opts = {}) {
 }
 
 function _rxpKey(e) {
-  if (e.key === 'Escape' && _rxp && !document.getElementById('rec-crop-overlay')) _rxpClose();
+  if (e.key !== 'Escape' || !_rxp || document.getElementById('rec-crop-overlay')) return;
+  if (_rxp.naming) _rxpNameCancel();                 // Esc closes the name box, not the window
+  else _rxpClose();
 }
 
 function _rxpStatus() {
@@ -180,7 +191,8 @@ function _rxpWant(i) {
     });
   need.forEach(g => {
     x.cand[g] = p.then(d => Object.assign({source_year: d.source_year}, (d.items || {})[g] || {error: 'no answer for this record'}),
-                       e => ({error: e?.message || String(e)}));
+                       e => ({error: e?.message || String(e)}))
+      .then(c => { x.info[g] = c; return c; });
   });
 }
 
@@ -359,13 +371,14 @@ function _rxpPeople(ci) {
 // One click: remember it, show the next record at once, store in the background.
 // A click on "successor" only marks (or unmarks) an origin firm; "pass" then
 // stores the record as the successor of every marked one.
-function _rxpDecide(kind, ci) {
+function _rxpDecide(kind, ci, waited) {
   const x = _rxp;
-  if (!x || x.busy) return;
+  if (!x || x.busy || x.naming) return;
   const r = x.queue[x.i];
   if (!r) return;
   // a second click of a double click lands on the NEXT record's button: ignore it
-  if (Date.now() - (x.shownAt || 0) < 350) return;
+  if (!waited && Date.now() - (x.shownAt || 0) < 350) return;
+  const clicked = kind;
   const cands = x.extra[r.id] || [];
   const k = ci != null ? cands[ci] : null;
   if ((kind === 'same' || kind === 'successor') && !k) return;
@@ -384,7 +397,26 @@ function _rxpDecide(kind, ci) {
     if (!ids.length) return;
     kind = 'successor';
   }
-  const h = {r, kind, entityId: ids ? ids[0] : (k ? k.id : null), entityIds: ids, done: false, failed: null};
+  const entityId = ids ? ids[0] : (k ? k.id : null);
+  if (kind === 'new' || kind === 'successor') {           // an entity is about to be made: it needs a name
+    const info = x.info[r.id];
+    if (info === undefined && x.cand[r.id]) {             // the record's lookup is still on its way: wait for it
+      x.busy = true; _rxpStatus();
+      x.cand[r.id].then(() => {
+        if (_rxp !== x) return;
+        x.busy = false; _rxpStatus();
+        if (x.queue[x.i] === r) _rxpDecide(clicked, ci, true);
+      });
+      return;
+    }
+    if (info && info.mintable === false) { _rxpAskName(r, kind, entityId, ids); return; }
+  }
+  _rxpCommit(r, kind, entityId, ids, null);
+}
+
+function _rxpCommit(r, kind, entityId, ids, typedName) {
+  const x = _rxp;
+  const h = {r, kind, entityId, entityIds: ids, typedName: typedName || null, done: false, failed: null};
   x.hist.push(h);
   if (kind === 'pass') {
     const list = _rxpPassed(), key = _rxpHeadKey(r);
@@ -397,16 +429,68 @@ function _rxpDecide(kind, ci) {
   _rxpRender();
 }
 
+// The record on screen has no name an entity could be made from: ask for it.
+// The box covers the candidates and leaves the record's crop readable.
+function _rxpAskName(r, kind, entityId, ids) {
+  const x = _rxp, body = document.querySelector('#rec-express .rxp-body');
+  if (!x || !body) return;
+  x.naming = {r, kind, entityId, ids};
+  document.getElementById('rxp-name')?.remove();
+  const what = kind === 'successor' ? 'a successor' : 'new';
+  const el = document.createElement('div');
+  el.id = 'rxp-name';
+  el.innerHTML =
+    '<div class="rxp-name-box">' +
+      '<div style="font-size:15px;font-weight:600;color:#fde68a;margin-bottom:6px;">This record has no name</div>' +
+      `<div style="color:#b6c0d4;font-size:13px;line-height:1.45;margin-bottom:10px;">A new entity needs a name, and none was read for record ${r.id}. ` +
+        `Type it as printed. It is added to the record’s other names, and the record is stored as ${what}.</div>` +
+      '<input id="rxp-name-in" type="text" maxlength="300" autocomplete="off" spellcheck="false" placeholder="name as printed">' +
+      '<div id="rxp-name-err" style="color:#f87171;min-height:16px;margin:4px 0 8px;"></div>' +
+      '<div style="display:flex;gap:10px;justify-content:flex-end;">' +
+        '<button class="rxp-btn" onclick="_rxpNameCancel()" title="Back to the record, nothing is stored (Esc)">Cancel</button>' +
+        `<button class="rxp-btn rxp-new" data-needs="edit" onclick="_rxpNameOk()" title="Store the name and the decision, go to the next (Enter)">Store as ${what}</button>` +
+      '</div>' +
+    '</div>';
+  body.appendChild(el);
+  const inp = document.getElementById('rxp-name-in');
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); _rxpNameOk(); } });
+  inp.focus();
+}
+
+function _rxpNameCancel() {
+  if (_rxp) _rxp.naming = null;
+  document.getElementById('rxp-name')?.remove();
+}
+
+function _rxpNameOk() {
+  const x = _rxp, n = x && x.naming;
+  if (!n) return;
+  const inp = document.getElementById('rxp-name-in');
+  const v = ((inp && inp.value) || '').replace(/\s+/g, ' ').trim();
+  if (!v) {
+    const err = document.getElementById('rxp-name-err');
+    if (err) err.textContent = 'Type a name first.';
+    if (inp) inp.focus();
+    return;
+  }
+  _rxpNameCancel();
+  if (x.queue[x.i] !== n.r) return;
+  _rxpCommit(n.r, n.kind, n.entityId, n.ids, v);
+}
+
 async function _rxpStore(x, h) {
   try {
     const r = await fetch(`${API}/api/project/${encodeURIComponent(_recCtx.project)}/records/resolve`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({gid: h.r.id, outcome: h.kind, entity_id: h.entityId,
                             entity_ids: h.kind === 'successor' ? h.entityIds : null,
-                            edge_type: h.kind === 'successor' ? 'successor' : null, source: 'human'})});
+                            edge_type: h.kind === 'successor' ? 'successor' : null, source: 'human',
+                            typed_name: h.typedName || undefined})});
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || `HTTP ${r.status}`);
     h.done = true;
+    const info = x.info[h.r.id];
+    if (h.typedName && info) info.mintable = true;       // the record holds the name now, also after an undo
   } catch (e) {
     h.failed = e?.message || String(e);
     showToast(`record ${h.r.id} was NOT stored: ${h.failed}`, 9000);
@@ -417,7 +501,7 @@ async function _rxpStore(x, h) {
 
 async function _rxpUndo() {
   const x = _rxp;
-  if (!x || x.busy || !x.hist.length) return;
+  if (!x || x.busy || x.naming || !x.hist.length) return;
   x.busy = true; _rxpStatus();
   await x.chain;                                   // the last click must be stored before it can be taken back
   const h = x.hist[x.hist.length - 1];

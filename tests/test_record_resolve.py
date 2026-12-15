@@ -787,6 +787,8 @@ def test_express_mode_is_wired_into_the_record_browser():
     # the surnames the record shares with the candidate under the mouse, under the record's crop
     assert 'onmouseenter="_rxpPeople(' in js and 'id="rxp-people"' in js and "shared_surnames" in js
     assert "in_source_gid" in js                                   # a candidate that already holds a record of the volume says so
+    # "new" on a record with no name asks for the name and sends it along
+    assert "mintable === false" in js and "typed_name:" in js and "el.id = 'rxp-name'" in js and "prompt(" not in js
     assert 'onclick="openRecordExpress()"' in (static / "js" / "records.js").read_text(encoding="utf-8")
     assert '<script src="js/records_express.js"></script>' in (static / "index.html").read_text(encoding="utf-8")
 
@@ -827,6 +829,49 @@ def test_the_suggested_entity_is_listed_even_when_it_holds_another_record_of_the
     # an entity looked up by its id comes first, whatever the record's own facts favour
     one = client.get(f"/api/project/{project}/records/candidates?gid=1&k=3&q=F000002").json()["candidates"]
     assert one[0]["id"] == "F000002" and one[0]["via"] == "id" and one[0]["in_source_gid"] is None
+
+
+def test_a_record_with_no_name_is_minted_from_a_name_typed_by_hand(client, project, auth_dir):
+    pd = PROJECTS_ROOT / project
+    (pd / "schemas").mkdir(exist_ok=True)
+    (pd / "schemas" / "identity.json").write_text(json.dumps({"type": "object", "properties": {
+        "name_hu": {"type": ["string", "null"]}, "other_names": {"type": "array"}, "seat": {"type": ["string", "null"]}}}),
+        encoding="utf-8")
+    jf = pd / "annotations" / "p1.json"
+    data = json.loads(jf.read_text(encoding="utf-8"))
+    data["shapes"] += [
+        _sh("firm", 100, 710, 500, 750, group_id=4),                                       # record 4: nothing read at all
+        _sh("firm", 100, 760, 500, 790, group_id=5, structured=_structured(seat="Kassa", founded=1881))]   # 5: facts, no name
+    jf.write_text(json.dumps(data), encoding="utf-8")
+    url = f"/api/project/{project}/records/resolve"
+    d = client.get(f"/api/project/{project}/records/candidates-many?gids=1,4,5&k=5").json()["items"]
+    assert d["1"]["mintable"] is True and d["4"]["mintable"] is False and d["5"]["mintable"] is False
+    r = client.post(url, json={"gid": 4, "outcome": "new"})
+    assert r.status_code == 400 and "no name" in r.json()["detail"] and "authority" not in _head(project, 3)
+    # the name is for making an entity only, and it cannot be empty
+    assert client.post(url, json={"gid": 4, "outcome": "same", "entity_id": "F000002", "typed_name": "X"}).status_code == 400
+    assert client.post(url, json={"gid": 4, "outcome": "new", "typed_name": "   "}).status_code == 400
+    assert "structured" not in _head(project, 3)
+    r = client.post(url, json={"gid": 4, "outcome": "new", "typed_name": "  Kassai   gőzmalom "})
+    assert r.status_code == 200, r.text
+    assert r.json()["entity"]["name"] == "Kassai gőzmalom"
+    st = _head(project, 3)["structured"]
+    assert st["data"] == {"other_names": [{"name": "Kassai gőzmalom", "lang": None}]}
+    assert st["edited"] is True and st["edited_fields"] == ["other_names"] and st["schema_name"] == "identity"
+    ent = next(e for e in _auth(auth_dir)["entities"] if e["id"] == r.json()["entity"]["id"])
+    assert ent["name"] == "Kassai gőzmalom" and ent["slices"][0]["name"] == "Kassai gőzmalom"
+    # a record that has facts keeps them; a successor takes a typed name too
+    r = client.post(url, json={"gid": 5, "outcome": "successor", "entity_id": "F000003", "edge_type": "successor",
+                               "typed_name": "Kassai műmalom"})
+    assert r.status_code == 200, r.text
+    st = _head(project, 4)["structured"]
+    assert st["data"] == {"seat": "Kassa", "founded": 1881, "other_names": [{"name": "Kassai műmalom", "lang": None}]}
+    assert st["edited_fields"] == ["other_names"] and st["schema_name"] == "identity" and st["llm"] == {"seat": "Kassa", "founded": 1881}
+    assert r.json()["entity"]["name"] == "Kassai műmalom" and r.json()["edge"]["from"] == "F000003"
+    # the record holds the name now: taken back and decided again, nothing has to be typed
+    assert client.post(f"/api/project/{project}/records/undo-decision", json={"gid": 4}).status_code == 200
+    assert client.get(f"/api/project/{project}/records/candidates-many?gids=4&k=5").json()["items"]["4"]["mintable"] is True
+    assert client.post(url, json={"gid": 4, "outcome": "new"}).status_code == 200
 
 
 def _persons(*rows):
