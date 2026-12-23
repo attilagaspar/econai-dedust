@@ -289,9 +289,47 @@ def test_a_job_runs_over_projects_picked_freely(client, linked, alone, fake_llm,
     jobs = [j for j in client.get("/api/entities/extract-jobs").json()["jobs"] if j["id"] == tag]
     assert len(jobs) == 1
     assert [(x["project"], x["source_year"], x["n_cells"]) for x in jobs[0]["parts"]] == [(p77, 1877, 2), (solo, 1890, 1)]
-    # the list of one authority shows the parts of its own projects only
+    # the list of one authority shows the whole job: also the part in a project with no authority
     job = client.get("/api/entities/extract-jobs", params={"authority": AUTH}).json()["jobs"][0]
-    assert job["id"] == tag and [x["project"] for x in job["parts"]] == [p77]
+    assert job["id"] == tag and [x["project"] for x in job["parts"]] == [p77, solo]
+    # a job with no part in that authority's projects is not in its list, and is in the full list
+    solo_tag = "aj-20261210-210000"
+    r = client.post(f"/api/project/{solo}/extract-records/submit",
+                    json=_job(p77, resolved_only=False, overwrite=True, record_ids=[1], model="gpt-4o-mini",
+                              authority_job=solo_tag))
+    assert r.status_code == 200, r.text
+    assert solo_tag not in [j["id"] for j in client.get("/api/entities/extract-jobs", params={"authority": AUTH}).json()["jobs"]]
+    assert solo_tag in [j["id"] for j in client.get("/api/entities/extract-jobs").json()["jobs"]]
+
+
+def test_jobs_started_inside_a_project_are_listed_until_they_are_applied(client, linked, alone, monkeypatch):
+    p77, _p82 = linked
+    solo, _bare = alone
+    prov = _FakeProvider()
+    monkeypatch.setattr(srv, "_make_llm_client", lambda model: prov)
+    mine = lambda d: [x for x in d["project_jobs"] if x["project"] in (p77, solo)]
+    assert mine(client.get("/api/entities/extract-jobs").json()) == []
+    # the same submit as the editor's batch window makes: no tag
+    for p in (p77, solo):
+        r = client.post(f"/api/project/{p}/extract-records/submit",
+                        json=_job(p77, resolved_only=False, model="gpt-4o-mini"))
+        assert r.status_code == 200, r.text
+    d = client.get("/api/entities/extract-jobs").json()
+    assert [(x["project"], x["source_year"], x["schema_name"], x["n_cells"], x["status"], x["may_manage"]) for x in mine(d)] == \
+           [(p77, 1877, "officers", 2, "validating", True), (solo, 1890, "officers", 2, "validating", True)]
+    assert not [j for j in d["jobs"] if any(x["project"] in (p77, solo) for x in j["parts"])]   # no tag: not a job of the page
+    # these are the jobs a run waits for
+    assert _run(client, solo, **_job(p77, resolved_only=False, dry_run=True))["n_waiting"] == 2
+    # the list of one authority: its own projects only
+    assert [x["project"] for x in mine(client.get("/api/entities/extract-jobs", params={"authority": AUTH}).json())] == [p77]
+    # the provider is done: refresh shows it, and once applied the job leaves the list
+    prov.status = "completed"
+    part = [x for x in mine(client.get("/api/entities/extract-jobs", params={"authority": AUTH, "refresh": "true"}).json())][0]
+    assert part["status"] == "completed" and part["folder"].endswith("annotations")
+    prov.output_lines = [_answer("rec|1", {"officers": ["A"]}), _answer("rec|2", {"officers": ["B"]})]
+    r = client.post("/api/llm_batch/apply", params={"folder": part["folder"], "job": part["job"]})
+    assert r.status_code == 200 and r.json()["applied_cells"] == 2, r.text
+    assert [x["project"] for x in mine(client.get("/api/entities/extract-jobs").json())] == [solo]
 
 
 def test_the_job_screen_is_linked_and_speaks_the_right_calls():
@@ -302,6 +340,11 @@ def test_the_job_screen_is_linked_and_speaks_the_right_calls():
                  "replace existing", "linked records only"):
         assert word in page, word
     assert "confirm(" not in page.replace("confirmInline(", "")                   # no browser popups
+    # the job list is never cut down to one authority: a job over projects without one must show
+    assert "extract-jobs?authority" not in page and "extract-jobs?refresh=" in page
+    # jobs started inside a project: listed for the ticked projects, each with its own Apply
+    for word in ("d.project_jobs", "ticked.has(x.p.project)", "applyOne(", "Started inside a project"):
+        assert word in page, word
     assert "authority_job.html?authority=" in (static / "dashboard.html").read_text(encoding="utf-8")
     assert "authority_job.html?authority=" in (static / "entities.html").read_text(encoding="utf-8")
     # the picker: any projects, grouped by authority; a way in from the Projects tab

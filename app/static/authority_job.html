@@ -180,7 +180,6 @@ async function init() {
   if (AUTH) {
     $('back-browser').style.display = '';
     $('back-browser').href = `/static/entities.html?authority=${encodeURIComponent(AUTH)}`;
-    $('jobs-scope').textContent = `over 🏛 ${(authInfo[AUTH] || {}).authority || AUTH}`;
     $('linked-only').checked = true;              // the link on an authority: its linked records, as before
     document.title = `Dedust · record job · ${(authInfo[AUTH] || {}).authority || AUTH}`;
     all.forEach(p => { if (p.record_authority === AUTH && p.may_manage) ticked.add(p.name); });
@@ -218,13 +217,13 @@ function shown(p) {
 function tick(name, on) {
   if (running) return;
   if (on) ticked.add(name); else ticked.delete(name);
-  rows = {}; setStatus(''); renderTable(); renderSchemas();
+  rows = {}; setStatus(''); renderTable(); renderSchemas(); renderJobs();
 }
 function tickGroup(key, on) {
   if (running) return;
   const g = groups().find(x => x.key === key);
   (g ? g.items : []).forEach(p => { if (p.may_manage && shown(p)) { if (on) ticked.add(p.name); else ticked.delete(p.name); } });
-  rows = {}; setStatus(''); renderTable(); renderSchemas();
+  rows = {}; setStatus(''); renderTable(); renderSchemas(); renderJobs();
 }
 
 async function loadSchemas() {
@@ -510,15 +509,51 @@ async function runOvernight(b) {
   await loadJobs(false);
 }
 
-// ── overnight jobs: over the authority the page was opened for, else all ───
+// ── overnight jobs: every job, with all its parts, however the page was
+// opened (a job can run over projects that have no authority) ──────────────
 let jobList = [];
+let projJobs = [];                     // jobs started inside a project (no tag) that are not applied yet
+let jobsHidden = 0;
 async function loadJobs(refresh) {
   const el = $('jobs');
   if (refresh) el.insertAdjacentHTML('afterbegin', '<div class="warn" id="jobs-wait">asking the provider…</div>');
   try {
-    const d = await api('GET', `/api/entities/extract-jobs?${AUTH ? `authority=${encodeURIComponent(AUTH)}&` : ''}refresh=${refresh ? 'true' : 'false'}`);
-    jobList = d.jobs || [];
-    if (!jobList.length) { el.innerHTML = '<span class="dim">None yet.</span>'; return; }
+    const d = await api('GET', `/api/entities/extract-jobs?refresh=${refresh ? 'true' : 'false'}`);
+    jobList = d.jobs || []; projJobs = d.project_jobs || []; jobsHidden = d.hidden_projects || 0;
+    renderJobs();
+  } catch (e) { el.innerHTML = `<span class="bad">${esc(e.message || e)}</span>`; }
+}
+
+function partState(p) {
+  const c = p.counts || {};
+  return p.status === 'applied' ? `<span class="ok">applied: ${p.applied_cells ?? '?'} record(s) written</span>`
+    : p.status === 'completed' ? '<span class="ok">completed: ready to apply</span>'
+    : ['failed', 'expired', 'cancelled'].includes(p.status) ? `<span class="bad">${esc(p.status)}${p.status_note ? ': ' + esc(p.status_note) : ''}</span>`
+    : `<span class="warn">${esc(p.status || '?')}</span>` + (c.total ? ` <span class="dim">${c.completed || 0} of ${c.total} answered</span>` : '');
+}
+
+// The jobs started inside a project, of the ticked projects: a dry run counts
+// their records as "waiting", so they must be seen and applied from here too.
+function projJobsHtml() {
+  if (!projJobs.length) return '';
+  const mine = projJobs.map((p, k) => ({p, k})).filter(x => ticked.has(x.p.project));
+  const rest = projJobs.length - mine.length;
+  return `<div class="job"><div class="job-head"><b>Started inside a project</b>` +
+    `<span class="dim">not applied yet · until they are, their records count as "waiting" in a job of the same schema</span></div>` +
+    (mine.length ? `<table><tbody>` + mine.map(({p, k}) =>
+      `<tr><td style="width:60px;">${esc(p.source_year ?? '?')}</td><td>${esc(p.project)}</td><td>${esc(p.job)}</td>` +
+      `<td><span class="chip">${esc(p.schema_name || '')}</span></td><td class="n">${p.n_cells ?? '?'} record(s)</td><td>${partState(p)}` +
+      (p.status === 'completed' && p.may_manage ? ` <button onclick="applyOne(${k}, this)" title="Write the answers of this job onto the records of ${esc(p.project)}">⬇ Apply</button>` : '') +
+      `</td></tr>`).join('') + `</tbody></table>` : '') +
+    (rest ? `<div class="hint" style="padding:6px 8px;">${mine.length ? `${rest} more` : `${rest} job(s)`} in projects that are not ticked: tick a project to see its jobs.</div>` : '') +
+    `</div>`;
+}
+
+function renderJobs() {
+  const el = $('jobs');
+  if (!jobList.length && !projJobs.length) { el.innerHTML = '<span class="dim">None yet.</span>'; return; }
+  {
+    const d = {hidden_projects: jobsHidden};
     el.innerHTML = jobList.map(j => {
       const done = j.parts.filter(p => p.status === 'applied').length;
       const ready = j.parts.filter(p => p.status === 'completed').length;
@@ -526,17 +561,31 @@ async function loadJobs(refresh) {
         `<span class="dim">submitted ${esc(String(j.submitted || '').slice(0, 16).replace('T', ' '))} UTC</span>` +
         `<span>${j.parts.length} part(s): ${done} applied${ready ? `, <span class="ok">${ready} ready to apply</span>` : ''}</span></div>` +
         `<table><tbody>` + j.parts.map(p => {
-          const c = p.counts || {};
-          const st = p.status === 'applied' ? `<span class="ok">applied: ${p.applied_cells ?? '?'} record(s) written</span>`
-            : p.status === 'completed' ? '<span class="ok">completed: ready to apply</span>'
-            : ['failed', 'expired', 'cancelled'].includes(p.status) ? `<span class="bad">${esc(p.status)}${p.status_note ? ': ' + esc(p.status_note) : ''}</span>`
-            : `<span class="warn">${esc(p.status || '?')}</span>` + (c.total ? ` <span class="dim">${c.completed || 0} of ${c.total} answered</span>` : '');
+          const st = partState(p);
           return `<tr><td style="width:60px;">${esc(p.source_year ?? '?')}</td><td>${esc(p.project)}</td><td>${esc(p.job)}</td><td class="n">${p.n_cells ?? '?'} record(s)</td><td>${st}` +
             (p.failed_requests ? ` <span class="warn">${p.failed_requests} request(s) failed</span>` : '') + `<span id="part-${esc(j.id)}-${esc(p.project)}-${esc(p.job)}"></span></td></tr>`;
         }).join('') + `</tbody></table></div>`;
-    }).join('') + (d.hidden_projects ? `<div class="hint">${d.hidden_projects} project(s) you may not view are not shown.</div>` : '') +
+    }).join('') + projJobsHtml() + (d.hidden_projects ? `<div class="hint">${d.hidden_projects} project(s) you may not view are not shown.</div>` : '') +
       '<div class="hint">A part that failed applied nothing: run the job again and that project is sent anew. A part is an ordinary overnight job of its project and can also be handled there (editor → ⚙ Batch → 🧩 Records: extract).</div>';
-  } catch (e) { el.innerHTML = `<span class="bad">${esc(e.message || e)}</span>`; }
+  }
+}
+
+// One job started inside a project: its answers onto the records.
+async function applyOne(k, btn) {
+  const p = projJobs[k];
+  if (!p || running) return;
+  btn.disabled = true;
+  setStatus(`Applying… ${p.project} ${p.job}`);
+  let line;
+  try {
+    const d = await api('POST', `/api/llm_batch/apply?folder=${encodeURIComponent(p.folder)}&job=${encodeURIComponent(p.job)}`);
+    line = `⬇ ${p.project} ${p.job}: ${d.applied_cells} record(s) written` + (d.failed_requests ? `, ${d.failed_requests} request(s) failed` : '') +
+      (d.bad_json ? `, ${d.bad_json} invalid JSON` : '') + (d.n_clash ? ` · ${d.clash_text}` : '');
+  } catch (e) { line = `✕ ${p.project} ${p.job}: ${e.message || e}`; }
+  log(line);
+  rows = {}; renderTable();            // the counts of the last dry run are no longer true
+  setStatus(line);
+  await loadJobs(false);
 }
 
 async function applyAll() {

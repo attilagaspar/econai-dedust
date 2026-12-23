@@ -610,10 +610,18 @@ only ever written by a person.
   this schema is counted and left out, and the job goes on, so after
   gaps are filled the same job only asks what is missing ("replace
   existing" asks again). Overnight: one job per project under a common
-  tag; the page lists them as ONE job with its parts
-  (`GET /api/entities/extract-jobs`: with `authority` the jobs over that
-  authority's projects, without it every tagged job), ⟳ refreshes them, **⬇ Apply all
-  completed** writes every finished part. Answers stay where they always
+  tag; the page lists every such job as ONE job with all its parts,
+  whichever way the page was opened and whatever authority the parts'
+  projects have (`GET /api/entities/extract-jobs`; with `authority` only
+  the jobs that have a part in that authority's projects, still with all
+  their parts), ⟳ refreshes them, **⬇ Apply all
+  completed** writes every finished part. Under them, **Started inside
+  a project**: the record jobs of the ticked projects that were started
+  in a project's own batch window and are not applied yet (any schema;
+  `project_jobs` of the same call). These are the jobs a dry run counts
+  as "waiting", so they can be seen here, and a completed one has its
+  own **⬇ Apply**; once applied it leaves the list. Jobs of projects
+  that are not ticked are only counted. Answers stay where they always
   are: in each record's JSON in its own project. Server side this is the
   per-project extraction with `resolved_only`, `schema_from`,
   `on_clash: "skip"` and `authority_job`.

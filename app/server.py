@@ -12286,54 +12286,88 @@ def api_record_job_projects():
 def api_entity_extract_jobs(authority: Optional[str] = Query(None), refresh: bool = Query(False)):
     """The overnight record jobs started over several projects (07 P9 items
     10 and 12): one entry per job, one part per project job that carries
-    its tag (`authority_job`), newest first. With `authority`: the jobs over
-    the projects linked to that authority; without: over any project that
-    can hold records. A part is an ordinary overnight job of its project:
+    its tag (`authority_job`), newest first. Without `authority`: every
+    such job. With `authority`: the jobs with at least one part in a project
+    linked to that authority. Either way a job comes with ALL its parts,
+    whatever authority their projects have (a job can run over projects
+    picked freely). A part is an ordinary overnight job of its project:
     it is applied, cancelled and removed there. `refresh` re-checks the
     statuses with the provider. Projects the caller may not view are left
-    out and counted in `hidden_projects`."""
+    out and counted in `hidden_projects`.
+
+    `project_jobs`: the record jobs that carry no tag (started inside a
+    project) and are not applied yet, one entry per job, by year. Their
+    records count as waiting in a run of the same schema
+    (`_records_waiting_in_jobs`), so the job screen has to be able to show
+    them. With `authority`: only those of the projects linked to it."""
     from app import entities as _ent
     if authority is not None and not (AUTHORITIES_DIR / authority).is_file():
         raise HTTPException(status_code=404, detail=f"Authority file not found: {authority}")
     u = _identity.current()
     groups, hidden = {}, 0
+    # every project that can hold a tagged job: the projects a record job can
+    # run on, and with `authority` the ones linked to it (whatever their records are)
+    cands = {p["name"]: p for p in _record_job_projects()}
     if authority is not None:
-        scope = _ent.columns_for(_linked_projects(authority))
-    else:                                           # every record project that holds a tagged job
-        scope = []
-        for p in _record_job_projects():
-            jf = PROJECTS_ROOT / p["name"] / "intermediate" / "llm_batch_jobs.json"
-            try:
-                tagged = jf.exists() and any(j.get("authority_job") and j.get("kind") == "records"
-                                             for j in json.loads(jf.read_text(encoding="utf-8")).get("jobs", []))
-            except Exception:
-                tagged = False
-            if tagged:
-                scope.append(p)
-    for lp in scope:
+        for p in _linked_projects(authority):
+            cands.setdefault(p["name"], p)
+    # first what is stored: which jobs there are and which authorities their
+    # parts have. Only then the provider is asked, and only for the projects
+    # that hold a part of a job that is listed.
+    stored, auths = [], {}
+    linked = {p["name"] for p in _linked_projects(authority)} if authority is not None else None
+    for p in _ent.columns_for(list(cands.values())):
+        ann = project_dir(p["name"]) / "annotations"
+        jf = PROJECTS_ROOT / p["name"] / "intermediate" / "llm_batch_jobs.json"    # read in place: nothing is made
+        try:
+            recs = [j for j in (json.loads(jf.read_text(encoding="utf-8")).get("jobs", []) if jf.exists() else [])
+                    if j.get("kind") == "records"]
+        except Exception:
+            recs = []
+        tagged = [j for j in recs if j.get("authority_job")]
+        # no tag and not applied: the jobs `_records_waiting_in_jobs` makes a run wait for
+        loose = [j for j in recs if not j.get("authority_job")
+                 and j.get("status") not in ("applied", "failed", "cancelled", "expired")
+                 and (linked is None or p["name"] in linked)]
+        if tagged or loose:
+            stored.append((p, ann, tagged, loose))
+            for j in tagged:
+                auths.setdefault(j["authority_job"], set()).add(j.get("authority"))
+    wanted = {t for t, a in auths.items() if authority is None or authority in a}   # the whole job, not one authority's parts
+    project_jobs = []
+    for lp, ann, tagged, loose in stored:
+        if not loose and not any(j["authority_job"] in wanted for j in tagged):
+            continue
         if not (u.get("admin") or _identity.may(u, lp["name"], "view")):
             hidden += 1
             continue
-        ann = project_dir(lp["name"]) / "annotations"
         try:
             jobs = (api_llm_batch_jobs(str(ann), True)["jobs"] if refresh
-                    else [_llm_job_public(j) for j in _llm_jobs_load(str(ann))])
+                    else [_llm_job_public(j) for j in tagged + loose])
         except Exception:
             continue
+        loose_ids = {j.get("id") for j in loose}      # one that just failed at the provider is still shown, this once
         for j in jobs:
+            if j.get("kind") != "records":
+                continue
             tag = j.get("authority_job")
-            if not tag or j.get("kind") != "records" or (authority is not None and j.get("authority") != authority):
+            part = {"project": lp["name"], "source_year": lp.get("source_year"), "folder": str(ann),
+                    "may_manage": bool(u.get("admin") or _identity.may(u, lp["name"], "manage")),
+                    "job": j.get("id"),
+                    **{k: j.get(k) for k in ("status", "status_note", "counts", "n_cells", "applied_cells",
+                                             "failed_requests", "submitted", "applied_ts", "on_clash")}}
+            if not tag:
+                if j.get("id") in loose_ids:
+                    project_jobs.append({**part, "schema_name": j.get("schema_name"), "model": j.get("model")})
+                continue
+            if tag not in wanted:
                 continue
             g = groups.setdefault(tag, {"id": tag, "schema_name": j.get("schema_name"), "model": j.get("model"),
                                         "submitted": j.get("submitted"), "parts": []})
             g["submitted"] = min(g["submitted"] or j.get("submitted") or "", j.get("submitted") or "") or g["submitted"]
-            g["parts"].append({"project": lp["name"], "source_year": lp.get("source_year"), "folder": str(ann),
-                               "may_manage": bool(u.get("admin") or _identity.may(u, lp["name"], "manage")),
-                               "job": j.get("id"),
-                               **{k: j.get(k) for k in ("status", "status_note", "counts", "n_cells", "applied_cells",
-                                                        "failed_requests", "submitted", "applied_ts", "on_clash")}})
+            g["parts"].append(part)
     out = sorted(groups.values(), key=lambda g: g.get("submitted") or "", reverse=True)
-    return {"authority": authority, "jobs": out, "hidden_projects": hidden}
+    return {"authority": authority, "jobs": out, "project_jobs": project_jobs, "hidden_projects": hidden}
 
 
 # ---------------------------------------------------------------------------
